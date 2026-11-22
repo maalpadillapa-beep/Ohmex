@@ -1,0 +1,6 @@
+circuito "Prueba de errores" {
+    fuente V1 = 12W;
+    resistencia _R1 = 4.7kohm;
+    red Rcarga = R1 | R2;
+    medir R1.a;
+}
