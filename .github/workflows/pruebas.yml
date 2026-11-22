@@ -1,0 +1,34 @@
+
+name: Pruebas del analizador lexico Ohmex
+
+on:
+  push:
+    branches: [main]
+
+  pull_request:
+    branches: [main]
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    name: Ejecutar pruebas de Ohmex
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v7
+
+      - name: Configurar Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Ejecutar pruebas automaticas
+        run: python -m unittest discover -s tests -v
+
+      - name: Analizar circuito de ejemplo
+        run: python -m ohmex ejemplos/filtro_rc.ohmex
