@@ -4,32 +4,24 @@ import re
 from ohmex.tokens import Token
 from ohmex.errores import crear_error
 from ohmex.literales import PATRON_LITERAL
-from ohmex.reservadas import PALABRAS_RESERVADAS
 
 
-# Prefijos permitidos
+# Prefijos permitidos en Ohmex
 PREFIJOS_PERMITIDOS = {
     "p", "n", "u", "µ", "m", "k", "M", "G"
 }
 
-# Unidades permitidas
+# Unidades permitidas en Ohmex
 UNIDADES_PERMITIDAS = (
     "ohm", "Hz", "F", "H", "V", "A"
 )
 
-# Secuencias que comienzan con un numero
+
+# Reconocer una secuencia que comienza con un numero
 PATRON_CANDIDATO_NUMERICO = re.compile(
     r"[0-9]+(?:[.,][0-9]*)*"
-    r"(?:[A-Za-zÁÉÍÓÚáéíóúÑñµ]"
+    r"(?:[A-Za-zÁÉÍÓÚáéíóúÑñ_µ]"
     r"[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_µ]*)?"
-)
-
-# Posibles identificadores con letras y numeros
-PATRON_NOMBRE_CON_NUMEROS = re.compile(
-    r"[A-Za-zÁÉÍÓÚáéíóúÑñ]"
-    r"[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]*"
-    r"[0-9]"
-    r"[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]*"
 )
 
 
@@ -40,6 +32,7 @@ def reconocer_error_numerico(
     columna: int
 ) -> tuple[Token, int] | None:
 
+    # Buscar la secuencia numerica completa
     coincidencia = PATRON_CANDIDATO_NUMERICO.match(
         codigo, posicion
     )
@@ -49,7 +42,7 @@ def reconocer_error_numerico(
 
     lexema = coincidencia.group()
 
-    # Comprobar primero si es un literal valido
+    # Si es un literal valido, no generar error
     if PATRON_LITERAL.fullmatch(lexema):
         return None
 
@@ -57,7 +50,7 @@ def reconocer_error_numerico(
     if re.match(r"^[0-9]+(?:\.[0-9]*){2,}", lexema):
         codigo_error = "E05"
 
-    # E13: Coma como separador decimal
+    # E13: Coma en lugar de punto decimal
     elif re.match(r"^[0-9]+,[0-9]+", lexema):
         codigo_error = "E13"
 
@@ -70,6 +63,7 @@ def reconocer_error_numerico(
         codigo_error = "E03"
 
     else:
+        # Separar la parte numerica
         numero = re.match(
             r"[0-9]+(?:\.[0-9]+)?",
             lexema
@@ -77,11 +71,12 @@ def reconocer_error_numerico(
 
         resto = lexema[numero.end():]
 
-        # Por defecto, unidad no reconocida
+        # E06: Sufijo o unidad no reconocida
         codigo_error = "E06"
 
-        # E07: Prefijo incorrecto seguido de unidad valida
+        # E07: Prefijo incorrecto seguido de una unidad valida
         for unidad in UNIDADES_PERMITIDAS:
+
             if resto.endswith(unidad):
 
                 prefijo = resto[:-len(unidad)]
@@ -93,30 +88,7 @@ def reconocer_error_numerico(
                     codigo_error = "E07"
                     break
 
-        # E02: Identificador que comienza con numero
-        if codigo_error == "E06":
-
-            # Ejemplo: 2resistencia
-            es_reservada = resto in PALABRAS_RESERVADAS
-
-            # Ejemplo: 2R1
-            parece_identificador = (
-                PATRON_NOMBRE_CON_NUMEROS.fullmatch(resto)
-                is not None
-            )
-
-            # Evitar confundir 10V2 con 2R1
-            comienza_con_unidad = any(
-                resto.startswith(unidad)
-                for unidad in UNIDADES_PERMITIDAS
-            )
-
-            if es_reservada or (
-                parece_identificador
-                and not comienza_con_unidad
-            ):
-                codigo_error = "E02"
-
+    # Registrar el error lexico
     error = crear_error(
         codigo_error,
         lexema,
