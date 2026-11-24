@@ -1,4 +1,4 @@
-"""Interfaz del analizador léxico Ohmex (solo biblioteca estándar)."""
+"""Interfaz del analizador léxico Ohmex. Utiliza solo la biblioteca estándar."""
 
 from collections import OrderedDict
 from pathlib import Path
@@ -12,37 +12,111 @@ from ohmex.lexer import analizar
 RAIZ_PROYECTO = Path(__file__).resolve().parent.parent
 CARPETA_EJEMPLOS = RAIZ_PROYECTO / "ejemplos"
 
-# Colores de la interfaz
+# Paleta de colores
 FONDO = "#0b1220"
 PANEL = "#111c2e"
 EDITOR = "#0f172a"
 ENCABEZADO = "#1e293b"
+BARRA_LINEAS = "#172235"
 TEXTO = "#e2e8f0"
 SECUNDARIO = "#94a3b8"
 AZUL = "#2563eb"
 VERDE = "#22c55e"
 ROJO = "#fb7185"
+FONDO_ERROR = "#522433"
+FONDO_ERROR_ACTIVO = "#9f1239"
+COLOR_COMENTARIOS = "#7ca99b"
+
+# Sugerencias orientativas (no constituyen análisis sintáctico).
+# Nombre legible de cada prefijo usado por los literales del lexer.
+NOMBRES_PREFIJOS = {
+    "p": "pico", "n": "nano", "u": "micro", "µ": "micro",
+    "m": "mili", "k": "kilo", "M": "mega", "G": "giga",
+}
+
+SUGERENCIAS = {
+    "E01": "Revisa el carácter indicado y elimínalo si no pertenece al lenguaje.",
+    "E02": "El identificador debe comenzar con una letra; revisa su primer carácter.",
+    "E03": "Agrega una unidad permitida, como V, A, ohm, F, H o Hz.",
+    "E04": "Escribe al menos un dígito después del punto decimal.",
+    "E05": "Utiliza un solo punto decimal dentro del número.",
+    "E06": "Comprueba que el sufijo use una unidad y un prefijo admitidos por Ohmex.",
+    "E07": "Revisa el prefijo. Se permiten p, n, u, µ, m, k, M y G.",
+    "E08": "Cierra la cadena con comillas dobles antes del salto de línea.",
+    "E09": "Agrega el cierre */ al comentario de bloque.",
+    "E10": "El operador de paralelo se escribe con dos barras: ||.",
+    "E11": "El operador de conexión se escribe como ->.",
+    "E12": "Revisa los delimitadores permitidos: { } ( ) y ;.",
+    "E13": "En Ohmex los decimales utilizan punto, por ejemplo 3.5V.",
+}
+
+
+def buscar_comentarios(codigo: str) -> list[tuple[int, int, bool]]:
+    """Encuentra comentarios reales sin confundir marcadores dentro de cadenas.
+
+    Devuelve (inicio, fin, sin_cerrar). Los rangos son posiciones de caracteres
+    para aplicar estilos en el editor; no crea ni modifica tokens del lexer.
+    """
+    comentarios = []
+    posicion = 0
+    longitud = len(codigo)
+
+    while posicion < longitud:
+        caracter = codigo[posicion]
+
+        # Una cadena de Ohmex termina con comillas dobles o salto de línea.
+        # Dentro de las comillas, // y /* no inician comentarios.
+        if caracter == '"':
+            posicion += 1
+            while posicion < longitud and codigo[posicion] not in ('"', '\n', '\r'):
+                posicion += 1
+            if posicion < longitud and codigo[posicion] == '"':
+                posicion += 1
+            continue
+
+        if codigo.startswith("//", posicion):
+            inicio = posicion
+            siguiente = codigo.find("\n", posicion + 2)
+            fin = longitud if siguiente == -1 else siguiente
+            comentarios.append((inicio, fin, False))
+            posicion = fin
+            continue
+
+        if codigo.startswith("/*", posicion):
+            inicio = posicion
+            cierre = codigo.find("*/", posicion + 2)
+            sin_cerrar = cierre == -1
+            fin = longitud if sin_cerrar else cierre + 2
+            comentarios.append((inicio, fin, sin_cerrar))
+            posicion = fin
+            continue
+
+        posicion += 1
+
+    return comentarios
 
 
 class InterfazOhmex:
     def __init__(self, ventana: tk.Tk):
         self.ventana = ventana
         self.ventana.title("Ohmex | Analizador léxico")
-        self.ventana.geometry("1360x820")
-        self.ventana.minsize(1000, 620)
+        self.ventana.geometry("1420x850")
+        self.ventana.minsize(1050, 650)
         self.ventana.configure(bg=FONDO)
 
         self.archivo_actual: Path | None = None
         self.hay_cambios = False
+        self.resultados_actualizados = False
+        self._cargando_texto = False
+        self._redibujo_pendiente = False
+        self._coloreado_pendiente = False
         self.ruta_visible = tk.StringVar(value="Archivo sin guardar")
         self.mensaje_estado = tk.StringVar(value="Listo para analizar")
+        self.posicion_cursor = tk.StringVar(value="Línea 1, columna 1")
         self.total_tokens = tk.StringVar(value="0")
         self.total_simbolos = tk.StringVar(value="0")
         self.total_errores = tk.StringVar(value="0")
-        self.detalle_error = tk.StringVar(
-            value="Selecciona un error para ver todos sus datos."
-        )
-        self.errores_por_fila = {}
+        self.errores_por_fila: dict[str, tuple] = {}
 
         self._configurar_estilos()
         self._crear_interfaz()
@@ -53,36 +127,47 @@ class InterfazOhmex:
         ejemplo = CARPETA_EJEMPLOS / "filtro_rc.ohmex"
         if ejemplo.is_file():
             self._cargar_archivo(ejemplo)
+        self._programar_redibujo_lineas()
 
     def _configurar_estilos(self):
         estilo = ttk.Style()
         estilo.theme_use("clam")
         estilo.configure("Panel.TFrame", background=PANEL)
-        estilo.configure("Fondo.TFrame", background=FONDO)
         estilo.configure(
             "Resultados.TNotebook", background=PANEL, borderwidth=0
         )
         estilo.configure(
-            "Resultados.TNotebook.Tab", background=ENCABEZADO,
-            foreground=SECUNDARIO, padding=(12, 9), font=("Segoe UI", 10)
+            "Resultados.TNotebook.Tab",
+            background=ENCABEZADO,
+            foreground=SECUNDARIO,
+            padding=(12, 9),
+            font=("Segoe UI", 10),
         )
         estilo.map(
             "Resultados.TNotebook.Tab",
             background=[("selected", AZUL)],
-            foreground=[("selected", "#ffffff")]
+            foreground=[("selected", "#ffffff")],
         )
         estilo.configure(
-            "Datos.Treeview", background=EDITOR, fieldbackground=EDITOR,
-            foreground=TEXTO, rowheight=27, borderwidth=0,
-            font=("Consolas", 10)
+            "Datos.Treeview",
+            background=EDITOR,
+            fieldbackground=EDITOR,
+            foreground=TEXTO,
+            rowheight=28,
+            borderwidth=0,
+            font=("Consolas", 10),
         )
         estilo.configure(
-            "Datos.Treeview.Heading", background=ENCABEZADO,
-            foreground=TEXTO, relief="flat", font=("Segoe UI", 10, "bold")
+            "Datos.Treeview.Heading",
+            background=ENCABEZADO,
+            foreground=TEXTO,
+            relief="flat",
+            font=("Segoe UI", 10, "bold"),
         )
         estilo.map(
-            "Datos.Treeview", background=[("selected", AZUL)],
-            foreground=[("selected", "#ffffff")]
+            "Datos.Treeview",
+            background=[("selected", AZUL)],
+            foreground=[("selected", "#ffffff")],
         )
         estilo.map(
             "Datos.Treeview.Heading", background=[("active", "#334155")]
@@ -90,13 +175,18 @@ class InterfazOhmex:
 
     def _crear_boton(self, padre, texto, accion, principal=False):
         return tk.Button(
-            padre, text=texto, command=accion,
+            padre,
+            text=texto,
+            command=accion,
             font=("Segoe UI", 10, "bold" if principal else "normal"),
             bg=AZUL if principal else ENCABEZADO,
             fg="#ffffff" if principal else TEXTO,
             activebackground="#1d4ed8" if principal else "#334155",
-            activeforeground="#ffffff", bd=0, padx=12, pady=9,
-            cursor="hand2"
+            activeforeground="#ffffff",
+            bd=0,
+            padx=12,
+            pady=9,
+            cursor="hand2",
         )
 
     def _crear_interfaz(self):
@@ -126,7 +216,7 @@ class InterfazOhmex:
                 side="left", padx=(0, 7)
             )
         self._crear_boton(
-            herramientas, "Analizar  (F5)", self.analizar_codigo, principal=True
+            herramientas, "Analizar (F5)", self.analizar_codigo, principal=True
         ).pack(side="right")
 
         cuerpo = tk.PanedWindow(
@@ -134,7 +224,6 @@ class InterfazOhmex:
             sashwidth=7, sashrelief="flat", bd=0
         )
         cuerpo.pack(fill="both", expand=True, padx=18, pady=(10, 8))
-
         panel_editor = tk.Frame(cuerpo, bg=PANEL, padx=12, pady=12)
         panel_resultados = tk.Frame(cuerpo, bg=PANEL, padx=12, pady=12)
         cuerpo.add(panel_editor, minsize=350, stretch="always")
@@ -151,18 +240,52 @@ class InterfazOhmex:
 
         caja_texto = tk.Frame(panel_editor, bg=EDITOR)
         caja_texto.pack(fill="both", expand=True)
-        scroll_codigo = ttk.Scrollbar(caja_texto, orient="vertical")
-        scroll_codigo.pack(side="right", fill="y")
+        caja_texto.grid_rowconfigure(0, weight=1)
+        caja_texto.grid_columnconfigure(1, weight=1)
+
+        self.numeros_linea = tk.Canvas(
+            caja_texto, width=51, bg=BARRA_LINEAS,
+            highlightthickness=0, bd=0
+        )
+        self.numeros_linea.grid(row=0, column=0, sticky="ns")
+        self.scroll_codigo = ttk.Scrollbar(caja_texto, orient="vertical")
+        scroll_horizontal = ttk.Scrollbar(caja_texto, orient="horizontal")
+
         self.editor = tk.Text(
             caja_texto, wrap="none", undo=True, bg=EDITOR, fg=TEXTO,
             insertbackground="#ffffff", selectbackground=AZUL,
             font=("Consolas", 12), bd=0, padx=12, pady=10,
-            spacing1=3, tabs=("32p",),
-            yscrollcommand=scroll_codigo.set
+            spacing1=3, tabs=("32p",), highlightthickness=0,
+            yscrollcommand=self._al_desplazar_editor,
+            xscrollcommand=scroll_horizontal.set,
         )
-        self.editor.pack(side="left", fill="both", expand=True)
-        scroll_codigo.config(command=self.editor.yview)
+        self.editor.grid(row=0, column=1, sticky="nsew")
+        self.scroll_codigo.grid(row=0, column=2, sticky="ns")
+        scroll_horizontal.grid(row=1, column=1, sticky="ew")
+        self.scroll_codigo.config(command=self.editor.yview)
+        scroll_horizontal.config(command=self.editor.xview)
+
+        # Los comentarios son texto descartado por el lexer: se colorean
+        # únicamente para facilitar la lectura, sin convertirlos en errores.
+        self.editor.tag_configure(
+            "comentario", foreground=COLOR_COMENTARIOS
+        )
+        self.editor.tag_configure(
+            "error_lexico", background=FONDO_ERROR, foreground="#ffe4e6"
+        )
+        self.editor.tag_configure(
+            "error_seleccionado", background=FONDO_ERROR_ACTIVO,
+            foreground="#ffffff"
+        )
+        self.editor.tag_raise("error_seleccionado")
+
         self.editor.bind("<<Modified>>", self._editor_modificado)
+        for evento in (
+            "<Configure>", "<KeyRelease>", "<ButtonRelease-1>",
+            "<MouseWheel>", "<Button-4>", "<Button-5>",
+        ):
+            self.editor.bind(evento, self._editor_visual_actualizado, add="+")
+
         tk.Label(
             panel_editor,
             text="Ctrl+O: abrir   Ctrl+S: guardar   Ctrl+N: nuevo   F5: analizar",
@@ -196,64 +319,110 @@ class InterfazOhmex:
             panel_resultados, style="Resultados.TNotebook"
         )
         self.pestanas.pack(fill="both", expand=True)
+        self.tab_tokens = ttk.Frame(self.pestanas, style="Panel.TFrame")
+        self.tab_simbolos = ttk.Frame(self.pestanas, style="Panel.TFrame")
+        self.tab_errores = ttk.Frame(self.pestanas, style="Panel.TFrame")
+        self.tab_catalogo = ttk.Frame(self.pestanas, style="Panel.TFrame")
+        self.pestanas.add(self.tab_tokens, text="Tokens")
+        self.pestanas.add(self.tab_simbolos, text="Símbolos")
+        self.pestanas.add(self.tab_errores, text="Errores encontrados")
+        self.pestanas.add(self.tab_catalogo, text="Catálogo E01–E13")
 
-        tab_tokens = ttk.Frame(self.pestanas, style="Panel.TFrame")
-        tab_simbolos = ttk.Frame(self.pestanas, style="Panel.TFrame")
-        tab_encontrados = ttk.Frame(self.pestanas, style="Panel.TFrame")
-        tab_catalogo = ttk.Frame(self.pestanas, style="Panel.TFrame")
-        self.pestanas.add(tab_tokens, text="Tokens")
-        self.pestanas.add(tab_simbolos, text="Símbolos")
-        self.pestanas.add(tab_encontrados, text="Errores encontrados")
-        self.pestanas.add(tab_catalogo, text="Catálogo E01–E13")
-        self.tab_errores = tab_encontrados
-
-        self.tabla_tokens = self._crear_tabla(tab_tokens, [
-            ("linea", "Línea", 65), ("columna", "Columna", 78),
-            ("tipo", "Token", 175), ("lexema", "Lexema", 175),
-            ("valor", "Valor", 200),
+        self.tabla_tokens = self._crear_tabla(self.tab_tokens, [
+            ("linea", "Línea", 58), ("columna", "Columna", 73),
+            ("tipo", "Token", 175), ("lexema", "Lexema", 155),
+            ("valor", "Valor", 185),
         ])
-        self.tabla_simbolos = self._crear_tabla(tab_simbolos, [
-            ("lexema", "Símbolo / constante", 170),
-            ("categoria", "Categoría", 130),
-            ("linea", "1.ª línea", 80),
-            ("columna", "Columna", 75),
-            ("usos", "Apariciones", 95),
-            ("valor", "Valor léxico", 180),
-        ])
-
-        tk.Label(
-            tab_simbolos,
-            text="Tabla preliminar: identificadores, literales y cadenas; "
-                 "no asigna tipos ni relaciones semánticas.",
+        aviso_simbolos = tk.Label(
+            self.tab_simbolos,
+            text="Tabla léxica preliminar: no asigna tipos de componentes ni relaciones semánticas.",
             bg=PANEL, fg=SECUNDARIO, font=("Segoe UI", 9),
-            anchor="w", justify="left", wraplength=600
-        ).pack(side="bottom", fill="x", pady=(8, 0))
-        self.tabla_errores = self._crear_tabla(tab_encontrados, [
-            ("codigo", "Código", 70), ("lexema", "Lexema", 175),
-            ("linea", "Línea", 65), ("columna", "Columna", 75),
-            ("mensaje", "Descripción", 350),
+            anchor="w", justify="left"
+        )
+        aviso_simbolos.pack(side="bottom", fill="x", pady=(8, 0))
+        self.tabla_simbolos = self._crear_tabla(self.tab_simbolos, [
+            ("lexema", "Símbolo / constante", 165),
+            ("categoria", "Categoría", 130),
+            ("linea", "1.ª línea", 75),
+            ("columna", "Columna", 70),
+            ("usos", "Apariciones", 92),
+            ("valor", "Valor léxico", 160),
+        ])
+
+        self.detalle_error_widget = self._crear_panel_detalle(
+            self.tab_errores, "DETALLE DEL ERROR Y SUGERENCIA", altura=6
+        )
+        self.tabla_errores = self._crear_tabla(self.tab_errores, [
+            ("codigo", "Código", 62), ("lexema", "Lexema", 115),
+            ("linea", "Línea", 57), ("columna", "Columna", 70),
+            ("mensaje", "Descripción", 255),
         ])
         self.tabla_errores.bind(
             "<<TreeviewSelect>>", self._mostrar_detalle_error
         )
-        tk.Label(
-            tab_encontrados, textvariable=self.detalle_error,
-            bg=PANEL, fg=TEXTO, justify="left", anchor="w",
-            font=("Segoe UI", 10), wraplength=630
-        ).pack(side="bottom", fill="x", pady=(8, 0))
-        self.tabla_catalogo = self._crear_tabla(tab_catalogo, [
-            ("codigo", "Código", 80),
-            ("descripcion", "Descripción del error", 600),
+        self.tabla_errores.bind("<Double-1>", self._ir_a_error)
+
+        self.detalle_catalogo_widget = self._crear_panel_detalle(
+            self.tab_catalogo, "DESCRIPCIÓN Y ORIENTACIÓN", altura=4
+        )
+        self.tabla_catalogo = self._crear_tabla(self.tab_catalogo, [
+            ("codigo", "Código", 72),
+            ("descripcion", "Descripción del error", 560),
         ])
+        self.tabla_catalogo.bind(
+            "<<TreeviewSelect>>", self._mostrar_detalle_catalogo
+        )
 
         pie = tk.Frame(self.ventana, bg=ENCABEZADO, padx=18, pady=9)
         pie.pack(fill="x")
+        tk.Label(
+            pie, textvariable=self.posicion_cursor, bg=ENCABEZADO,
+            fg=SECUNDARIO, font=("Segoe UI", 9)
+        ).pack(side="right")
         self.estado_label = tk.Label(
             pie, textvariable=self.mensaje_estado,
             bg=ENCABEZADO, fg=SECUNDARIO,
             anchor="w", font=("Segoe UI", 10)
         )
-        self.estado_label.pack(fill="x")
+        self.estado_label.pack(side="left", fill="x", expand=True)
+
+        self._poner_detalle(
+            self.detalle_error_widget,
+            "Selecciona un error de la tabla para ver su descripción completa.\n"
+            "Haz doble clic para ir a su ubicación en el código."
+        )
+        self._poner_detalle(
+            self.detalle_catalogo_widget,
+            "Selecciona un código para consultar su descripción y sugerencia."
+        )
+
+    def _crear_panel_detalle(self, padre, titulo, altura):
+        marco = tk.Frame(padre, bg=ENCABEZADO, padx=10, pady=8)
+        marco.pack(side="bottom", fill="x", pady=(8, 0))
+        tk.Label(
+            marco, text=titulo, bg=ENCABEZADO, fg=TEXTO,
+            anchor="w", font=("Segoe UI", 9, "bold")
+        ).pack(fill="x")
+        zona = tk.Frame(marco, bg=ENCABEZADO)
+        zona.pack(fill="x", pady=(4, 0))
+        detalle = tk.Text(
+            zona, height=altura, wrap="word", bg=ENCABEZADO, fg=TEXTO,
+            font=("Segoe UI", 10), bd=0, highlightthickness=0,
+            relief="flat", cursor="arrow", padx=2, pady=2
+        )
+        detalle.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(zona, orient="vertical", command=detalle.yview)
+        scroll.pack(side="right", fill="y")
+        detalle.configure(yscrollcommand=scroll.set, state="disabled")
+        return detalle
+
+    @staticmethod
+    def _poner_detalle(widget: tk.Text, contenido: str):
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", contenido)
+        widget.configure(state="disabled")
+        widget.yview_moveto(0)
 
     def _crear_tabla(self, padre, definiciones):
         contenedor = tk.Frame(padre, bg=PANEL)
@@ -263,11 +432,11 @@ class InterfazOhmex:
             contenedor, columns=columnas, show="headings",
             style="Datos.Treeview", selectmode="browse"
         )
-        for identificador, titulo, ancho in definiciones:
+        for indice, (identificador, titulo, ancho) in enumerate(definiciones):
             tabla.heading(identificador, text=titulo)
             tabla.column(
-                identificador, width=ancho, minwidth=60,
-                stretch=False, anchor="w"
+                identificador, width=ancho, minwidth=55,
+                stretch=(indice == len(definiciones) - 1), anchor="w"
             )
         scroll_y = ttk.Scrollbar(
             contenedor, orient="vertical", command=tabla.yview
@@ -298,11 +467,82 @@ class InterfazOhmex:
         accion()
         return "break"
 
+    def _al_desplazar_editor(self, primero, ultimo):
+        self.scroll_codigo.set(primero, ultimo)
+        self._programar_redibujo_lineas()
+
+    def _editor_visual_actualizado(self, _evento=None):
+        self._programar_redibujo_lineas()
+        self.ventana.after_idle(self._actualizar_cursor)
+
+    def _programar_coloreado_comentarios(self):
+        if not self._coloreado_pendiente:
+            self._coloreado_pendiente = True
+            self.ventana.after_idle(self._colorear_comentarios)
+
+    def _colorear_comentarios(self):
+        self._coloreado_pendiente = False
+        self.editor.tag_remove("comentario", "1.0", "end")
+        codigo = self.editor.get("1.0", "end-1c")
+        for inicio, fin, _sin_cerrar in buscar_comentarios(codigo):
+            if inicio < fin:
+                self.editor.tag_add(
+                    "comentario", f"1.0+{inicio}c", f"1.0+{fin}c"
+                )
+        # Un error se destaca sobre el verde tenue del comentario.
+        self.editor.tag_raise("error_lexico", "comentario")
+        self.editor.tag_raise("error_seleccionado", "error_lexico")
+
+    def _programar_redibujo_lineas(self):
+        if not self._redibujo_pendiente:
+            self._redibujo_pendiente = True
+            self.ventana.after_idle(self._dibujar_numeros_linea)
+
+    def _dibujar_numeros_linea(self):
+        self._redibujo_pendiente = False
+        self.numeros_linea.delete("all")
+        try:
+            linea = self.editor.index("@0,0")
+            ultima = int(self.editor.index("end-1c").split(".")[0])
+            while int(linea.split(".")[0]) <= ultima:
+                ubicacion = self.editor.dlineinfo(linea)
+                if ubicacion is None:
+                    break
+                numero = int(linea.split(".")[0])
+                self.numeros_linea.create_text(
+                    43, ubicacion[1] + ubicacion[3] // 2,
+                    anchor="e", text=str(numero), fill=SECUNDARIO,
+                    font=("Consolas", 10)
+                )
+                siguiente = self.editor.index(f"{numero + 1}.0")
+                if siguiente == linea:
+                    break
+                linea = siguiente
+        except tk.TclError:
+            pass
+
+    def _actualizar_cursor(self):
+        linea, columna = self.editor.index("insert").split(".")
+        self.posicion_cursor.set(
+            f"Línea {linea}, columna {int(columna) + 1}"
+        )
+
     def _editor_modificado(self, _evento=None):
-        if self.editor.edit_modified():
-            self.hay_cambios = True
-            self._actualizar_titulo()
-            self.editor.edit_modified(False)
+        if not self.editor.edit_modified():
+            return
+        self.editor.edit_modified(False)
+        self._programar_redibujo_lineas()
+        self._programar_coloreado_comentarios()
+        if self._cargando_texto:
+            return
+        self.hay_cambios = True
+        self._actualizar_titulo()
+        if self.resultados_actualizados:
+            self._limpiar_resultados()
+            self.mensaje_estado.set(
+                "El código cambió. Presiona Analizar (F5) para actualizar los resultados."
+            )
+            self.estado_label.configure(fg=SECUNDARIO)
 
     def _actualizar_titulo(self):
         nombre = self.archivo_actual.name if self.archivo_actual else "Sin título"
@@ -326,15 +566,22 @@ class InterfazOhmex:
         return True
 
     def _poner_texto(self, contenido, ruta=None):
-        self.editor.delete("1.0", "end")
-        self.editor.insert("1.0", contenido)
-        self.editor.edit_modified(False)
+        self._cargando_texto = True
+        try:
+            self.editor.delete("1.0", "end")
+            self.editor.insert("1.0", contenido)
+            self.editor.edit_modified(False)
+        finally:
+            self._cargando_texto = False
         self.archivo_actual = ruta
         self.hay_cambios = False
         self._actualizar_titulo()
         self._limpiar_resultados()
         self.mensaje_estado.set("Archivo cargado. Presiona Analizar (F5).")
         self.estado_label.configure(fg=SECUNDARIO)
+        self._programar_redibujo_lineas()
+        self._programar_coloreado_comentarios()
+        self._actualizar_cursor()
 
     def _cargar_archivo(self, ruta):
         try:
@@ -423,13 +670,39 @@ class InterfazOhmex:
         self.total_tokens.set("0")
         self.total_simbolos.set("0")
         self.total_errores.set("0")
-        self.detalle_error.set(
-            "Selecciona un error para ver todos sus datos."
+        self.resultados_actualizados = False
+        self.editor.tag_remove("error_lexico", "1.0", "end")
+        self.editor.tag_remove("error_seleccionado", "1.0", "end")
+        self._poner_detalle(
+            self.detalle_error_widget,
+            "Selecciona un error para ver todos sus datos.\n"
+            "Haz doble clic para ir a su ubicación en el código."
         )
+
+    @staticmethod
+    def _valor_visible(token):
+        """Presentación de valores para tablas; nunca cambia el Token original."""
+        valor = token.valor
+        if valor is None:
+            return "—"
+
+        # En Ohmex un literal válido contiene (número, prefijo, unidad).
+        if token.tipo == "LITERAL" and isinstance(valor, tuple) and len(valor) == 3:
+            numero, prefijo, unidad = valor
+            if not prefijo:
+                return f"{numero} {unidad} (sin prefijo)"
+            nombre = NOMBRES_PREFIJOS.get(prefijo)
+            if nombre:
+                return f"{numero} {prefijo}{unidad} ({nombre})"
+            return f"{numero} {prefijo}{unidad}"
+
+        # Preservamos la representación conocida de cadenas e identificadores.
+        return repr(valor)
 
     def analizar_codigo(self):
         codigo = self.editor.get("1.0", "end-1c")
         self._limpiar_resultados()
+        self._colorear_comentarios()
         try:
             tokens = analizar(codigo)
         except Exception as exc:
@@ -446,20 +719,26 @@ class InterfazOhmex:
         for token in tokens:
             if token.tipo == "ERROR_LEXICO":
                 codigo_error, lexema, mensaje, linea, columna = token.valor
+                # Solo la vista previa se acorta: el detalle conserva el
+                # lexema completo, incluso si contiene muchas líneas.
+                lexema_corto = repr(lexema)
+                if len(lexema_corto) > 36:
+                    lexema_corto = lexema_corto[:33] + "..."
                 fila = self.tabla_errores.insert(
                     "", "end", values=(
-                        codigo_error, repr(lexema), linea, columna, mensaje
+                        codigo_error, lexema_corto, linea, columna, mensaje
                     )
                 )
                 self.errores_por_fila[fila] = (
                     codigo_error, lexema, mensaje, linea, columna
                 )
+                self._resaltar_error(linea, columna, lexema, codigo_error)
                 errores += 1
                 continue
 
             self.tabla_tokens.insert("", "end", values=(
                 token.linea, token.columna, token.tipo,
-                repr(token.lexema), repr(token.valor)
+                repr(token.lexema), self._valor_visible(token)
             ))
             if token.tipo != "EOF":
                 validos += 1
@@ -469,7 +748,7 @@ class InterfazOhmex:
                 clave = (token.tipo, token.lexema)
                 if clave not in simbolos:
                     simbolos[clave] = [
-                        token.linea, token.columna, 0, repr(token.valor)
+                        token.linea, token.columna, 0, self._valor_visible(token)
                     ]
                 simbolos[clave][2] += 1
 
@@ -481,13 +760,12 @@ class InterfazOhmex:
         self.total_tokens.set(str(validos))
         self.total_simbolos.set(str(len(simbolos)))
         self.total_errores.set(str(errores))
-        self.pestanas.select(
-            self.tab_errores if errores else self.tabla_tokens.master.master
-        )
+        self.resultados_actualizados = True
+        self.pestanas.select(self.tab_errores if errores else self.tab_tokens)
         if errores:
             self.mensaje_estado.set(
                 f"Análisis finalizado: {errores} error(es) léxico(s). "
-                "Consulta 'Errores encontrados'."
+                "Selecciona una fila para consultar el detalle."
             )
             self.estado_label.configure(fg=ROJO)
         else:
@@ -495,18 +773,84 @@ class InterfazOhmex:
                 f"Análisis léxico correcto: {validos} tokens válidos (sin EOF)."
             )
             self.estado_label.configure(fg=VERDE)
+        self._programar_redibujo_lineas()
+
+    @staticmethod
+    def _longitud_resaltado(codigo_error, lexema):
+        # E09 abarca todo el comentario hasta EOF, pero solo se colorea
+        # el marcador inicial para no hacer parecer errónea cada línea.
+        return min(2, len(lexema)) if codigo_error == "E09" else len(lexema)
+
+    def _resaltar_error(self, linea, columna, lexema, codigo_error):
+        # Tk usa columnas de base cero, pero el lexer usa base uno.
+        inicio = f"{linea}.{max(0, columna - 1)}"
+        longitud = self._longitud_resaltado(codigo_error, lexema)
+        if longitud:
+            self.editor.tag_add("error_lexico", inicio, f"{inicio}+{longitud}c")
 
     def _mostrar_detalle_error(self, _evento=None):
         seleccion = self.tabla_errores.selection()
         if not seleccion:
             return
         datos = self.errores_por_fila.get(seleccion[0])
-        if datos:
-            codigo, lexema, mensaje, linea, columna = datos
-            self.detalle_error.set(
-                f"{codigo} | Línea {linea}, columna {columna} | "
-                f"Lexema: {lexema!r}\n{mensaje}"
+        if not datos:
+            return
+        codigo, lexema, mensaje, linea, columna = datos
+        sugerencia = SUGERENCIAS.get(
+            codigo, "Revisa la secuencia indicada en el código."
+        )
+        # E09 puede contener todo el archivo. Su vista previa no debe
+        # ocultar la explicación ni la sugerencia del panel.
+        lexema_visible = repr(lexema)
+        if codigo == "E09" and len(lexema) > 60:
+            lexema_visible = (
+                f"{lexema[:60]!r}... (continúa hasta EOF; "
+                f"{len(lexema)} caracteres)"
             )
+        self._poner_detalle(
+            self.detalle_error_widget,
+            f"Código: {codigo}    Ubicación: línea {linea}, columna {columna}\n"
+            f"Lexema: {lexema_visible}\n"
+            f"Descripción: {mensaje}\n"
+            f"Sugerencia: {sugerencia}"
+        )
+        self.editor.tag_remove("error_seleccionado", "1.0", "end")
+        inicio = f"{linea}.{max(0, columna - 1)}"
+        longitud = self._longitud_resaltado(codigo, lexema)
+        if longitud:
+            self.editor.tag_add(
+                "error_seleccionado", inicio, f"{inicio}+{longitud}c"
+            )
+        self.editor.tag_raise("error_seleccionado")
+
+    def _ir_a_error(self, _evento=None):
+        seleccion = self.tabla_errores.selection()
+        if not seleccion:
+            return
+        datos = self.errores_por_fila.get(seleccion[0])
+        if not datos:
+            return
+        _, _, _, linea, columna = datos
+        indice = f"{linea}.{max(0, columna - 1)}"
+        self.editor.mark_set("insert", indice)
+        self.editor.see(indice)
+        self.editor.focus_set()
+        self._actualizar_cursor()
+        self._programar_redibujo_lineas()
+
+    def _mostrar_detalle_catalogo(self, _evento=None):
+        seleccion = self.tabla_catalogo.selection()
+        if not seleccion:
+            return
+        valores = self.tabla_catalogo.item(seleccion[0], "values")
+        if not valores:
+            return
+        codigo, descripcion = valores[0], valores[1]
+        sugerencia = SUGERENCIAS.get(codigo, "Revisa la regla léxica asociada.")
+        self._poner_detalle(
+            self.detalle_catalogo_widget,
+            f"Código: {codigo}\nDescripción: {descripcion}\nSugerencia: {sugerencia}"
+        )
 
     def cerrar(self):
         if self._confirmar_cambios():
