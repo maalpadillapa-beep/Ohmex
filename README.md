@@ -215,3 +215,66 @@ Todavía quedan pendientes algunas pruebas de casos ambiguos y mejoras de valida
 El proyecto no incluye por ahora análisis sintáctico, análisis semántico, simulación de circuitos ni generación de código.
 
 Estas funcionalidades corresponden a posibles etapas posteriores del compilador.
+
+## Interfaz gráfica de Ohmex
+
+Ohmex incluye una interfaz gráfica desarrollada con
+Tkinter para facilitar el uso del analizador léxico.
+
+### Ejecutar la interfaz
+
+Desde la carpeta principal del proyecto, ejecutar:
+
+```powershell
+python -m ohmex.interfaz
+```
+
+No se requieren librerías externas para la interfaz,
+pero es necesario contar con una instalación de Python
+que incluya Tkinter.
+
+### Funcionalidades
+
+La interfaz permite:
+
+- Crear, abrir y guardar archivos .ohmex.
+- Escribir código en un editor con números de línea.
+- Analizar código mediante el botón Analizar o F5.
+- Consultar los tokens y sus valores.
+- Visualizar una tabla léxica preliminar de símbolos.
+- Buscar y filtrar identificadores, literales y cadenas.
+- Consultar los 13 errores léxicos definidos.
+- Identificar errores directamente en el código.
+- Navegar hacia un error mediante doble clic.
+- Consultar descripciones y sugerencias de corrección.
+- Reconocer visualmente comentarios de línea y bloque.
+
+### Tabla de símbolos
+
+Actualmente la tabla de símbolos se construye a partir
+de los tokens reconocidos por el analizador léxico.
+
+Muestra identificadores, literales y cadenas, así como
+sus apariciones y ubicaciones.
+
+Todavía no realiza validaciones semánticas ni determina
+automáticamente el tipo de componente declarado.
+
+### Alcance
+
+La interfaz utiliza el analizador léxico existente.
+
+No incluye todavía el analizador sintáctico ni la
+construcción del árbol de sintaxis abstracta (AST).
+
+### Pruebas
+
+Para comprobar el funcionamiento del analizador:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Las pruebas automatizadas comprueban el motor léxico.
+Las funciones gráficas deben verificarse también
+mediante pruebas manuales.

@@ -96,6 +96,28 @@ def buscar_comentarios(codigo: str) -> list[tuple[int, int, bool]]:
     return comentarios
 
 
+def construir_entradas_lexicas(tokens):
+    """Agrupa identificadores, literales y cadenas sin inferir información semántica.
+
+    Mantiene el orden de primera aparición y las posiciones de cada ocurrencia.
+    Los valores originales de los tokens no se modifican.
+    """
+    entradas = OrderedDict()
+    for token in tokens:
+        if token.tipo not in {"IDENTIFICADOR", "LITERAL", "CADENA"}:
+            continue
+        clave = (token.tipo, token.lexema)
+        if clave not in entradas:
+            entradas[clave] = {
+                "token": token,
+                "lexema": token.lexema,
+                "categoria": token.tipo,
+                "posiciones": [],
+            }
+        entradas[clave]["posiciones"].append((token.linea, token.columna))
+    return list(entradas.values())
+
+
 class InterfazOhmex:
     def __init__(self, ventana: tk.Tk):
         self.ventana = ventana
@@ -117,6 +139,11 @@ class InterfazOhmex:
         self.total_simbolos = tk.StringVar(value="0")
         self.total_errores = tk.StringVar(value="0")
         self.errores_por_fila: dict[str, tuple] = {}
+        self.entradas_lexicas: list[dict] = []
+        self.simbolos_por_fila: dict[str, dict] = {}
+        self.busqueda_simbolos = tk.StringVar(value="")
+        self.categoria_simbolos = tk.StringVar(value="Todas")
+        self.resumen_filtro_simbolos = tk.StringVar(value="0 entradas")
 
         self._configurar_estilos()
         self._crear_interfaz()
@@ -333,21 +360,59 @@ class InterfazOhmex:
             ("tipo", "Token", 175), ("lexema", "Lexema", 155),
             ("valor", "Valor", 185),
         ])
+        filtros_simbolos = tk.Frame(self.tab_simbolos, bg=PANEL)
+        filtros_simbolos.pack(side="top", fill="x", pady=(0, 8))
+        tk.Label(
+            filtros_simbolos, text="Buscar:", bg=PANEL, fg=SECUNDARIO,
+            font=("Segoe UI", 9)
+        ).pack(side="left", padx=(0, 5))
+        tk.Entry(
+            filtros_simbolos, textvariable=self.busqueda_simbolos,
+            bg=EDITOR, fg=TEXTO, insertbackground=TEXTO,
+            relief="flat", font=("Segoe UI", 10), width=19
+        ).pack(side="left", padx=(0, 10), ipady=5)
+        tk.Label(
+            filtros_simbolos, text="Categoría:", bg=PANEL, fg=SECUNDARIO,
+            font=("Segoe UI", 9)
+        ).pack(side="left", padx=(0, 5))
+        filtro_categoria = ttk.Combobox(
+            filtros_simbolos, state="readonly", width=17,
+            textvariable=self.categoria_simbolos,
+            values=("Todas", "IDENTIFICADOR", "LITERAL", "CADENA"),
+        )
+        filtro_categoria.pack(side="left")
+        self.busqueda_simbolos.trace_add(
+            "write", lambda *_: self._refrescar_tabla_simbolos()
+        )
+        self.categoria_simbolos.trace_add(
+            "write", lambda *_: self._refrescar_tabla_simbolos()
+        )
+
         aviso_simbolos = tk.Label(
             self.tab_simbolos,
-            text="Tabla léxica preliminar: no asigna tipos de componentes ni relaciones semánticas.",
+            text="Tabla léxica preliminar: no identifica clases de componentes ni verifica declaraciones.",
             bg=PANEL, fg=SECUNDARIO, font=("Segoe UI", 9),
             anchor="w", justify="left"
         )
         aviso_simbolos.pack(side="bottom", fill="x", pady=(8, 0))
+        self.detalle_simbolo_widget = self._crear_panel_detalle(
+            self.tab_simbolos, "DETALLE Y UBICACIONES", altura=5
+        )
+        tk.Label(
+            self.tab_simbolos, textvariable=self.resumen_filtro_simbolos,
+            bg=PANEL, fg=SECUNDARIO, anchor="w", font=("Segoe UI", 9)
+        ).pack(side="bottom", fill="x", pady=(4, 0))
         self.tabla_simbolos = self._crear_tabla(self.tab_simbolos, [
-            ("lexema", "Símbolo / constante", 165),
-            ("categoria", "Categoría", 130),
-            ("linea", "1.ª línea", 75),
-            ("columna", "Columna", 70),
+            ("lexema", "Lexema", 155),
+            ("categoria", "Categoría", 123),
             ("usos", "Apariciones", 92),
-            ("valor", "Valor léxico", 160),
+            ("primera", "1.ª ubicación", 112),
+            ("valor", "Valor léxico", 185),
         ])
+        self.tabla_simbolos.bind(
+            "<<TreeviewSelect>>", self._mostrar_detalle_simbolo
+        )
+        self.tabla_simbolos.bind("<Double-1>", self._ir_a_simbolo)
 
         self.detalle_error_widget = self._crear_panel_detalle(
             self.tab_errores, "DETALLE DEL ERROR Y SUGERENCIA", altura=6
@@ -386,6 +451,11 @@ class InterfazOhmex:
         )
         self.estado_label.pack(side="left", fill="x", expand=True)
 
+        self._poner_detalle(
+            self.detalle_simbolo_widget,
+            "Selecciona una entrada para consultar todas sus apariciones.\n"
+            "Haz doble clic para ir a su primera ubicación en el editor."
+        )
         self._poner_detalle(
             self.detalle_error_widget,
             "Selecciona un error de la tabla para ver su descripción completa.\n"
@@ -577,6 +647,8 @@ class InterfazOhmex:
         self.hay_cambios = False
         self._actualizar_titulo()
         self._limpiar_resultados()
+        self.busqueda_simbolos.set("")
+        self.categoria_simbolos.set("Todas")
         self.mensaje_estado.set("Archivo cargado. Presiona Analizar (F5).")
         self.estado_label.configure(fg=SECUNDARIO)
         self._programar_redibujo_lineas()
@@ -667,6 +739,14 @@ class InterfazOhmex:
         ):
             self._vaciar(tabla)
         self.errores_por_fila.clear()
+        self.entradas_lexicas.clear()
+        self.simbolos_por_fila.clear()
+        self.resumen_filtro_simbolos.set("0 entradas")
+        self._poner_detalle(
+            self.detalle_simbolo_widget,
+            "Selecciona una entrada para consultar todas sus apariciones.\n"
+            "Haz doble clic para ir a su primera ubicación en el editor."
+        )
         self.total_tokens.set("0")
         self.total_simbolos.set("0")
         self.total_errores.set("0")
@@ -713,7 +793,6 @@ class InterfazOhmex:
             )
             return
 
-        simbolos = OrderedDict()
         errores = 0
         validos = 0
         for token in tokens:
@@ -743,22 +822,11 @@ class InterfazOhmex:
             if token.tipo != "EOF":
                 validos += 1
 
-            # Tabla léxica preliminar, sin inferir tipo de componente.
-            if token.tipo in {"IDENTIFICADOR", "LITERAL", "CADENA"}:
-                clave = (token.tipo, token.lexema)
-                if clave not in simbolos:
-                    simbolos[clave] = [
-                        token.linea, token.columna, 0, self._valor_visible(token)
-                    ]
-                simbolos[clave][2] += 1
-
-        for (categoria, lexema), (linea, columna, usos, valor) in simbolos.items():
-            self.tabla_simbolos.insert("", "end", values=(
-                repr(lexema), categoria, linea, columna, usos, valor
-            ))
+        self.entradas_lexicas = construir_entradas_lexicas(tokens)
+        self._refrescar_tabla_simbolos()
 
         self.total_tokens.set(str(validos))
-        self.total_simbolos.set(str(len(simbolos)))
+        self.total_simbolos.set(str(len(self.entradas_lexicas)))
         self.total_errores.set(str(errores))
         self.resultados_actualizados = True
         self.pestanas.select(self.tab_errores if errores else self.tab_tokens)
@@ -773,6 +841,72 @@ class InterfazOhmex:
                 f"Análisis léxico correcto: {validos} tokens válidos (sin EOF)."
             )
             self.estado_label.configure(fg=VERDE)
+        self._programar_redibujo_lineas()
+
+    def _refrescar_tabla_simbolos(self):
+        """Actualiza el filtro sin alterar las entradas obtenidas del lexer."""
+        if not hasattr(self, "tabla_simbolos"):
+            return
+        self._vaciar(self.tabla_simbolos)
+        self.simbolos_por_fila.clear()
+        consulta = self.busqueda_simbolos.get().strip().casefold()
+        categoria = self.categoria_simbolos.get()
+        visibles = 0
+        for entrada in self.entradas_lexicas:
+            if categoria != "Todas" and entrada["categoria"] != categoria:
+                continue
+            if consulta and consulta not in entrada["lexema"].casefold():
+                continue
+            primera_linea, primera_columna = entrada["posiciones"][0]
+            fila = self.tabla_simbolos.insert("", "end", values=(
+                entrada["lexema"], entrada["categoria"],
+                len(entrada["posiciones"]),
+                f"{primera_linea}:{primera_columna}",
+                self._valor_visible(entrada["token"]),
+            ))
+            self.simbolos_por_fila[fila] = entrada
+            visibles += 1
+        self.resumen_filtro_simbolos.set(
+            f"Mostrando {visibles} de {len(self.entradas_lexicas)} entradas léxicas"
+        )
+        self._poner_detalle(
+            self.detalle_simbolo_widget,
+            "Selecciona una entrada para ver sus ubicaciones y valor.\n"
+            "Haz doble clic para ir a la primera aparición."
+        )
+
+    def _mostrar_detalle_simbolo(self, _evento=None):
+        seleccion = self.tabla_simbolos.selection()
+        if not seleccion:
+            return
+        entrada = self.simbolos_por_fila.get(seleccion[0])
+        if entrada is None:
+            return
+        posiciones = entrada["posiciones"]
+        ubicaciones = ", ".join(f"{linea}:{columna}" for linea, columna in posiciones)
+        self._poner_detalle(
+            self.detalle_simbolo_widget,
+            f"Lexema: {entrada['lexema']}\n"
+            f"Categoría léxica: {entrada['categoria']}\n"
+            f"Valor: {self._valor_visible(entrada['token'])}\n"
+            f"Apariciones: {len(posiciones)}\n"
+            f"Ubicaciones (línea:columna): {ubicaciones}\n"
+            "Nota: todavía no se determina si un identificador es una fuente, resistencia o red."
+        )
+
+    def _ir_a_simbolo(self, _evento=None):
+        seleccion = self.tabla_simbolos.selection()
+        if not seleccion:
+            return
+        entrada = self.simbolos_por_fila.get(seleccion[0])
+        if entrada is None:
+            return
+        linea, columna = entrada["posiciones"][0]
+        indice = f"{linea}.{max(0, columna - 1)}"
+        self.editor.mark_set("insert", indice)
+        self.editor.see(indice)
+        self.editor.focus_set()
+        self._actualizar_cursor()
         self._programar_redibujo_lineas()
 
     @staticmethod
