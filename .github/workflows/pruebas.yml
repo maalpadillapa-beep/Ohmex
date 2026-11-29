@@ -1,5 +1,5 @@
 
-name: Pruebas de Ohmex: lexer, parser, AST e interfaz
+name: "Pruebas de Ohmex: lexer, parser, AST e interfaz"
 
 on:
   push:
