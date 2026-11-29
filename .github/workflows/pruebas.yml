@@ -1,5 +1,5 @@
 
-name: Pruebas del analizador lexico Ohmex
+name: "Pruebas de Ohmex: lexer, parser, AST e interfaz"
 
 on:
   push:
@@ -27,8 +27,22 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Ejecutar pruebas automaticas
-        run: python -m unittest discover -s tests -v
+      - name: Preparar pantalla virtual y Tkinter
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth tk
+
+      - name: Ejecutar pruebas automaticas con pantalla virtual
+        run: |
+          xvfb-run -a python -c "import tkinter as tk; r = tk.Tk(); r.destroy()"
+          xvfb-run -a python -m unittest discover -s tests -v
 
       - name: Analizar circuito de ejemplo
         run: python -m ohmex ejemplos/filtro_rc.ohmex
+
+      - name: Comprobar exportacion del AST
+        run: |
+          mkdir -p salidas
+          python -m ohmex.exportacion_ast ejemplos/filtro_rc.ohmex --json salidas/filtro_rc.json --dot salidas/filtro_rc.dot
+          test -s salidas/filtro_rc.json
+          test -s salidas/filtro_rc.dot

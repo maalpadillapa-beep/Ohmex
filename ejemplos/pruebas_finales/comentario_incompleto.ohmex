@@ -1,0 +1,5 @@
+circuito "Comentario" {
+    resistencia R1 = 100ohm
+    medir R1.a;
+    /* Este comentario no tiene cierre.
+       @ } medir C1.a;
