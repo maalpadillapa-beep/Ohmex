@@ -1,0 +1,27 @@
+// Prueba integral de Ohmex
+circuito "Red de prueba eléctrica" {
+    fuente V1 = 12V;
+    resistencia R1 = 4.7kohm;
+    resistencia R2 = 220ohm;
+    capacitor C1 = 2.2µF;
+    inductor L1 = 10mH;
+
+    /* Estos símbolos no deben producir tokens ni errores:
+       @ _R1 12W } || -> */
+    red Mixta = R1 + R2 || C1;
+    red Agrupada = (R1 + R2) || C1;
+    red Serie = R1 + R2 + L1;
+    red Paralela = R1 || R2 || C1;
+
+    subcircuito Filtro {
+        resistencia R3 = 1kohm;
+        red Interna = R3 + (C1 || L1);
+        subcircuito Salida {
+            medir C1.a;
+        }
+        conectar R3.b -> C1.a;
+    }
+    conectar V1.positivo -> Mixta.a;
+    conectar Mixta.b -> V1.negativo;
+    medir L1.a;
+}

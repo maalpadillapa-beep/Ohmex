@@ -1,0 +1,5 @@
+circuito "Prueba" {
+    resistencia R1 = 100ohm
+    conectar V1. -> R1.a;
+    medir R1.a;
+}
