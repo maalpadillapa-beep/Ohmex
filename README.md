@@ -48,11 +48,28 @@ Códigos de salida: `0` análisis correcto, `1` errores del programa, `2` proble
 
 ## Interfaz gráfica
 
+### Ohmex Estudio (interfaz principal)
+
+```powershell
+python -m ohmex.interfaz_nueva
+```
+
+Es el diseño principal del proyecto; las nuevas funciones de la interfaz deben agregarse en `ohmex/interfaz_nueva.py`. Tiene tema claro y oscuro (Ctrl+T) y analiza en vivo (léxico y sintáctico) al dejar de escribir, o con F5. Incluye:
+
+- Editor con números de línea, coloreado de sintaxis y errores marcados en el código y en el margen.
+- Errores diferenciados por fase en todos los paneles: léxicos con ● en rojo, sintácticos con ▲ en azul. Cuando falta un `;` o un `)`, el Flujo muestra una ficha «falta ;» en el lugar donde debe insertarse.
+- Panel de Problemas con filtros por fase y detalle del error seleccionado: token encontrado, tokens esperados y sugerencia.
+- Inspector con el recorrido de fases Léxico → Sintáctico → AST, un resumen y las vistas Flujo, Tokens, Símbolos, AST (con exportación a JSON y DOT) y Catálogo de errores.
+
+Debe ejecutarse con `-m` desde la raíz del repositorio; `python ohmex/interfaz_nueva.py` falla porque no encuentra el paquete `ohmex`.
+
+### Interfaz clásica
+
 ```powershell
 python -m ohmex.interfaz
 ```
 
-Permite crear, abrir y guardar archivos `.ohmex`, editar código con numeración de líneas y ejecutar el análisis con F5. Las pestañas Tokens, Símbolos, Errores, Catálogo y AST muestran los resultados. Se puede navegar al código mediante doble clic sobre un error o un nodo del árbol. La tabla de errores distingue diagnósticos léxicos y sintácticos; para ES09 y ES16 muestra la posición de inserción del delimitador faltante, cuando corresponde.
+Es la primera interfaz; se conserva porque las pruebas `test_interfaz.py` y `test_interfaz_ast.py` la utilizan, y porque Ohmex Estudio reutiliza sus sugerencias y la función `reunir_diagnosticos`. Permite crear, abrir y guardar archivos `.ohmex`, editar código con numeración de líneas y ejecutar el análisis con F5. Las pestañas Tokens, Símbolos, Errores, Catálogo y AST muestran los resultados. Se puede navegar al código mediante doble clic sobre un error o un nodo del árbol. La tabla de errores distingue diagnósticos léxicos y sintácticos; para ES09 y ES16 muestra la posición de inserción del delimitador faltante, cuando corresponde.
 
 El AST se muestra únicamente si no hay errores. Se puede expandir, contraer y exportar. Al editar el código se invalidan los resultados anteriores.
 
@@ -113,7 +130,8 @@ Ohmex/
 │   ├── nodos_ast.py
 │   ├── analisis.py
 │   ├── exportacion_ast.py
-│   ├── interfaz.py
+│   ├── interfaz_nueva.py   (Ohmex Estudio, interfaz principal)
+│   ├── interfaz.py         (interfaz clásica)
 │   ├── __main__.py
 │   └── ... (módulos de reconocimiento léxico)
 ├── ejemplos/
