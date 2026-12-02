@@ -1,0 +1,12 @@
+circuito "Recuperación integral" {
+    fuente V1 = 12W;
+    resistencia R1 = 100ohm
+    subcircuito Filtro {
+        capacitor _C1 = 100nF;
+        red Rc = (R1 + C1;
+        conectar V1. -> R1.a;
+        medir R1.a;
+    }
+    red Salida = R1 + || C1;
+    medir C1.a;
+}

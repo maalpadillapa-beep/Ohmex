@@ -1,0 +1,5 @@
+circuito "Prueba" {
+    resistencia R1 = @;
+    capacitor C1 = 100nF
+    medir R1.a;
+}

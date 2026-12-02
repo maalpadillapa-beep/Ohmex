@@ -1,0 +1,6 @@
+circuito "Bloques vacíos" {
+    subcircuito Vacio {}
+    subcircuito Exterior {
+        subcircuito Interior {}
+    }
+}
