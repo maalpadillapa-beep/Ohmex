@@ -1,18 +1,24 @@
-"""Ohmex Estudio: interfaz alternativa del analizador léxico.
+"""Ohmex Estudio: interfaz alternativa del analizador léxico y sintáctico.
 
-Diseño independiente de ``interfaz.py`` (no hereda de ella):
+Diseño independiente de ``interfaz.py`` (solo reutiliza de ella las
+sugerencias y la unión de diagnósticos):
 
 - Dos temas, claro ("cuaderno de ingeniería": papel crema y acento
   cobre) y oscuro (grafito cálido con el mismo cobre). Se cambia con el
   botón ☀ / ☾ de la cabecera o con Ctrl+T.
-- Análisis en vivo: se vuelve a analizar al dejar de escribir.
-- Editor con números de línea, coloreado de sintaxis, línea actual y
-  errores marcados en el código y en el margen.
-- Panel de "Problemas" bajo el editor; un clic lleva al error.
-- Inspector a la derecha con resumen, barra de distribución de tokens
-  y cuatro vistas: Flujo (los tokens como fichas, línea por línea),
-  Tokens, Símbolos y Catálogo de errores.
-- Barra de estado con el token que está bajo el cursor.
+- Análisis en vivo (léxico + sintáctico): se vuelve a analizar al
+  dejar de escribir.
+- Editor con números de línea, coloreado de sintaxis y línea actual.
+- Los errores se distinguen por fase en todos lados:
+    ● léxico     → rojo, fondo relleno, círculo en el margen.
+    ▲ sintáctico → azul, subrayado, triángulo en el margen y, si falta
+                   un símbolo (; o )), una ficha "falta ;" en el Flujo.
+- Panel de "Problemas" con filtros por fase y detalle del error
+  seleccionado (token encontrado, esperados y sugerencia).
+- Inspector con el recorrido de fases (Léxico → Sintáctico → AST),
+  resumen, barra de distribución y cinco vistas: Flujo, Tokens,
+  Símbolos, AST (con exportación a JSON y DOT) y Catálogo de errores.
+- Barra de estado con el token o error que está bajo el cursor.
 
 Solo usa la biblioteca estándar. Ejecutar con:
     python -m ohmex.interfaz_nueva
@@ -22,12 +28,20 @@ import bisect
 import re
 import tkinter as tk
 from collections import Counter, OrderedDict
+from dataclasses import fields
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 from ohmex.errores import ERRORES_LEXICOS
+from ohmex.errores_sintacticos import ERRORES_SINTACTICOS
+from ohmex.exportacion_ast import etiqueta_nodo, exportar_dot, exportar_json
+from ohmex.interfaz import (
+    SUGERENCIAS, SUGERENCIAS_SINTACTICAS, reunir_diagnosticos,
+)
 from ohmex.lexer import analizar
+from ohmex.nodos_ast import Nodo
+from ohmex.parser import analizar_con_ast
 
 
 RAIZ_PROYECTO = Path(__file__).resolve().parent.parent
@@ -48,6 +62,8 @@ TEMAS = {
         "cobre": "#b45309", "cobre_hover": "#8f4207",
         "cobre_tinte": "#fbe7cc", "sobre_cobre": "#ffffff",
         "rojo": "#c2261d", "rojo_tinte": "#fde2de", "verde": "#2f7d32",
+        "verde_tinte": "#e2efdb",
+        "sintactico": "#2557d6", "sintactico_tinte": "#dfe8fb",
         "linea_actual": "#f7f0e0", "seleccion": "#f1d6ad",
         "reservada": "#6d28d9", "reservada_ficha": "#ece6fb",
         "identificador": "#0e7490", "identificador_ficha": "#d8f1f4",
@@ -64,6 +80,8 @@ TEMAS = {
         "cobre": "#e08a3c", "cobre_hover": "#f2a35c",
         "cobre_tinte": "#3a2919", "sobre_cobre": "#1b1308",
         "rojo": "#f2685b", "rojo_tinte": "#3c1f1b", "verde": "#86c46f",
+        "verde_tinte": "#1f3121",
+        "sintactico": "#7aa2f7", "sintactico_tinte": "#1d2740",
         "linea_actual": "#211e1b", "seleccion": "#4a3521",
         "reservada": "#b794f6", "reservada_ficha": "#2c2440",
         "identificador": "#5cc6d6", "identificador_ficha": "#16313a",
@@ -101,6 +119,23 @@ FUENTES_CODIGO = [
 COMENTARIO = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
 CATEGORIAS_SIMBOLO = {"IDENTIFICADOR", "LITERAL", "CADENA"}
 
+# Cada fase de error tiene su color (clave del tema) y su forma
+FASES = OrderedDict([
+    ("lexico", {"nombre": "Léxico", "simbolo": "●", "color": "rojo",
+                "tinte": "rojo_tinte"}),
+    ("sintactico", {"nombre": "Sintáctico", "simbolo": "▲",
+                    "color": "sintactico", "tinte": "sintactico_tinte"}),
+])
+
+# Color de cada tipo de nodo del AST (reutiliza las categorías léxicas)
+CATEGORIA_NODO = {
+    "Programa": "reservada", "Subcircuito": "reservada",
+    "Declaracion": "reservada", "Red": "reservada",
+    "Medicion": "reservada", "Conexion": "operador",
+    "OperacionBinaria": "operador", "Terminal": "identificador",
+    "Identificador": "identificador", "Literal": "literal",
+}
+
 
 def categoria_token(tipo):
     if tipo.startswith("KW_"):
@@ -126,6 +161,21 @@ def visible(texto):
     return texto.replace("\n", "⏎").replace("\t", "⇥") or "∅"
 
 
+def recortar(texto, maximo=40):
+    return texto if len(texto) <= maximo else texto[:maximo - 1] + "…"
+
+
+def simbolo_faltante(codigo):
+    """Delimitador que el parser pide insertar (ES09 → ;, ES16 → ))."""
+    return ";" if codigo == "ES09" else ")"
+
+
+def sugerencia(codigo):
+    return SUGERENCIAS_SINTACTICAS.get(
+        codigo, SUGERENCIAS.get(codigo, "Revisa la secuencia indicada.")
+    )
+
+
 class EstudioOhmex:
 
     def __init__(self, ventana: tk.Tk, tema="claro"):
@@ -142,13 +192,20 @@ class EstudioOhmex:
         self.hay_cambios = False
         self.tokens = []          # tokens válidos (sin EOF), como dicts
         self.errores = []         # errores léxicos, como dicts
+        self.errores_sint = []    # errores sintácticos, como dicts
+        self.fallo_parser = None  # excepción si el parser no terminó
+        self.ast_actual = None
+        self.codigo_ast = None    # texto con el que se generó el AST
         self._todos = []          # tokens y errores ordenados por posición
         self.inicios_tokens = []  # desplazamientos para buscar con bisect
         self.conteo = Counter()
         self.lineas_con_error = set()
+        self.lineas_con_error_sint = set()
+        self._filtro = "todos"
         self._problemas = {}
         self._filas_tokens = {}
         self._filas_simbolos = {}
+        self._filas_ast = {}
         self._analisis_pendiente = None
         self._redibujo_pendiente = False
         self._vista_actual = None
@@ -241,14 +298,13 @@ class EstudioOhmex:
         self._configurar_marcas_editor()
         self._configurar_marcas_flujo()
         for tabla in (
-            self.tabla_tokens, self.tabla_simbolos, self.tabla_catalogo
+            self.tabla_tokens, self.tabla_simbolos, self.tabla_catalogo,
+            self.tabla_problemas, self.tabla_ast,
         ):
             self._configurar_marcas_tabla(tabla)
-        self.tabla_problemas.tag_configure(
-            "error", foreground=self.c["rojo"]
-        )
         self.boton_tema.configure(text=self._icono_tema())
         self.mostrar_vista(self._vista_actual)
+        self._pintar_filtros()
         self._dibujar_distribucion()
         self._programar_redibujo()
 
@@ -331,7 +387,7 @@ class EstudioOhmex:
         editor = self._construir_editor(izquierda)
         problemas = self._construir_problemas(izquierda)
         izquierda.add(editor, minsize=200, stretch="always")
-        izquierda.add(problemas, minsize=110, height=150, stretch="never")
+        izquierda.add(problemas, minsize=140, height=190, stretch="never")
 
         self._construir_inspector(inspector)
 
@@ -352,7 +408,8 @@ class EstudioOhmex:
             font=(self.ui, 15, "bold")
         ).pack(side="left")
         tk.Label(
-            marca, text="estudio léxico", bg=c["panel"], fg=c["tinta_tenue"],
+            marca, text="estudio léxico · sintáctico", bg=c["panel"],
+            fg=c["tinta_tenue"],
             font=(self.ui, 10)
         ).pack(side="left", padx=(8, 0), pady=(4, 0))
 
@@ -390,9 +447,22 @@ class EstudioOhmex:
             command=lambda: self.cargar_ejemplo("filtro_rc.ohmex")
         )
         menu.add_command(
-            label="Prueba de errores",
-            command=lambda: self.cargar_ejemplo("prueba_errores.ohmex")
+            label="Circuito completo (válido)",
+            command=lambda: self.cargar_ejemplo(
+                "pruebas_finales/circuito_completo.ohmex")
         )
+        menu.add_separator()
+        for etiqueta, archivo in [
+            ("● Errores léxicos", "prueba_errores.ohmex"),
+            ("▲ Errores sintácticos", "prueba_errores_sintacticos.ohmex"),
+            ("●▲ Errores mixtos", "prueba_errores_mixtos.ohmex"),
+            ("●▲ Errores combinados",
+             "pruebas_finales/errores_combinados.ohmex"),
+        ]:
+            menu.add_command(
+                label=etiqueta,
+                command=lambda a=archivo: self.cargar_ejemplo(a)
+            )
         ejemplos.configure(menu=menu)
         ejemplos.pack(side="right")
 
@@ -415,6 +485,11 @@ class EstudioOhmex:
             barra, bg=c["panel"], fg=c["verde"], font=(self.ui, 10, "bold")
         )
         self.estado.pack(side="left")
+        self.estado_sint = tk.Label(
+            barra, bg=c["panel"], fg=c["sintactico"],
+            font=(self.ui, 10, "bold")
+        )
+        self.estado_sint.pack(side="left", padx=(12, 0))
         self._linea(barra, "v").pack(side="left", fill="y", padx=12)
         tk.Label(
             barra, textvariable=self.var_token, bg=c["panel"],
@@ -481,6 +556,7 @@ class EstudioOhmex:
             "sx_comentario", font=(self.mono, 12, "italic")
         )
         self.editor.tag_configure("error", underline=True)
+        self.editor.tag_configure("error_sint", underline=True)
         self.editor.tag_configure("destello")
         self.editor.tag_raise("sel")
         self._configurar_marcas_editor()
@@ -512,8 +588,14 @@ class EstudioOhmex:
             "sx_comentario", foreground=c["tinta_tenue"]
         )
         self.editor.tag_configure("error", background=c["rojo_tinte"])
+        self.editor.tag_configure(
+            "error_sint", background=c["sintactico_tinte"]
+        )
         try:
             self.editor.tag_configure("error", underlinefg=c["rojo"])
+            self.editor.tag_configure(
+                "error_sint", underlinefg=c["sintactico"]
+            )
         except tk.TclError:
             pass
         self.editor.tag_configure("destello", background=c["cobre_tinte"])
@@ -532,37 +614,91 @@ class EstudioOhmex:
         tk.Label(
             cabeza, text="PROBLEMAS", bg=c["panel"], fg=c["tinta_suave"],
             font=(self.ui, 9, "bold")
-        ).pack(side="left")
-        self.insignia = tk.Label(
-            cabeza, text="0", bg=c["margen"], fg=c["tinta_suave"], padx=7,
-            font=(self.ui, 9, "bold")
-        )
-        self.insignia.pack(side="left", padx=8)
+        ).pack(side="left", padx=(0, 10))
+
+        # Filtros por fase: funcionan también como contadores
+        self.filtros = {}
+        for clave, texto in [
+            ("todos", "Todos"),
+            ("lexico", f"{FASES['lexico']['simbolo']} Léxicos"),
+            ("sintactico", f"{FASES['sintactico']['simbolo']} Sintácticos"),
+        ]:
+            chip = tk.Label(
+                cabeza, text=f"{texto}  0", bg=c["margen"],
+                fg=c["tinta_suave"], font=(self.ui, 9, "bold"), padx=8,
+                pady=1, cursor="hand2"
+            )
+            chip.pack(side="left", padx=(0, 6))
+            chip.bind("<Button-1>", lambda e, k=clave: self.filtrar(k))
+            self.filtros[clave] = (chip, texto)
         self._linea(marco).pack(fill="x")
+
+        # Detalle del problema seleccionado (abajo, siempre visible)
+        self.detalle_problema = tk.Label(
+            marco, bg=c["panel"], fg=c["tinta_suave"], font=(self.ui, 9),
+            anchor="w", justify="left", padx=12, pady=6
+        )
+        self.detalle_problema.pack(side="bottom", fill="x")
+        self.detalle_problema.bind(
+            "<Configure>", lambda e: self.detalle_problema.configure(
+                wraplength=max(200, e.width - 24))
+        )
+        self._linea(marco).pack(side="bottom", fill="x")
 
         self.contenido_problemas = tk.Frame(marco, bg=c["hoja"])
         self.contenido_problemas.pack(fill="both", expand=True)
 
         self.sin_problemas = tk.Label(
-            self.contenido_problemas, text="✓  Sin problemas léxicos",
+            self.contenido_problemas,
+            text="✓  Sin problemas léxicos ni sintácticos",
             bg=c["hoja"], fg=c["verde"], font=(self.ui, 10), anchor="w",
             padx=14
         )
         self.tabla_problemas = ttk.Treeview(
-            self.contenido_problemas, columns=("codigo", "mensaje", "pos"),
+            self.contenido_problemas,
+            columns=("fase", "codigo", "mensaje", "pos"),
             show="", style="Estudio.Treeview", selectmode="browse",
             height=3
         )
-        self.tabla_problemas.column("codigo", width=60, stretch=False)
-        self.tabla_problemas.column("mensaje", width=380, stretch=True)
+        self.tabla_problemas.column("fase", width=110, stretch=False)
+        self.tabla_problemas.column("codigo", width=56, stretch=False)
+        self.tabla_problemas.column("mensaje", width=360, stretch=True)
         self.tabla_problemas.column(
-            "pos", width=120, stretch=False, anchor="e"
+            "pos", width=110, stretch=False, anchor="e"
         )
-        self.tabla_problemas.tag_configure("error", foreground=c["rojo"])
+        self._configurar_marcas_tabla(self.tabla_problemas)
         self.tabla_problemas.bind(
             "<<TreeviewSelect>>", self._problema_elegido
         )
         return marco
+
+    def filtrar(self, clave):
+        self._filtro = clave
+        self._llenar_problemas()
+
+    def _pintar_filtros(self):
+        c = self.c
+        totales = {
+            "todos": len(self.errores) + len(self.errores_sint),
+            "lexico": len(self.errores),
+            "sintactico": len(self.errores_sint),
+        }
+        for clave, (chip, texto) in self.filtros.items():
+            total = totales[clave]
+            activo = clave == self._filtro
+            if clave in FASES:
+                fuerte = c[FASES[clave]["color"]]
+                suave = c[FASES[clave]["tinte"]]
+            else:
+                fuerte, suave = c["cobre"], c["cobre_tinte"]
+            if activo:
+                # Filtro activo: color lleno de su fase
+                fondo, color = fuerte, c["hoja"]
+            elif total:
+                fondo, color = suave, fuerte
+            else:
+                fondo, color = c["margen"], c["tinta_suave"]
+            chip.configure(text=f"{texto}  {total}", bg=fondo, fg=color)
 
     # ------------------------------------------------------------------
     # Inspector
@@ -572,18 +708,35 @@ class EstudioOhmex:
         resumen = tk.Frame(padre, bg=c["panel"], padx=18, pady=14)
         resumen.pack(fill="x")
 
+        # Recorrido de fases: Léxico → Sintáctico → AST
+        recorrido = tk.Frame(resumen, bg=c["panel"])
+        recorrido.pack(fill="x", pady=(0, 12))
+        self.fases = {}
+        for indice, clave in enumerate(("lexico", "sintactico", "ast")):
+            if indice:
+                tk.Label(
+                    recorrido, text="→", bg=c["panel"], fg=c["tinta_tenue"],
+                    font=(self.ui, 10)
+                ).pack(side="left", padx=4)
+            chip = tk.Label(
+                recorrido, bg=c["margen"], fg=c["tinta_suave"],
+                font=(self.ui, 9, "bold"), padx=9, pady=3
+            )
+            chip.pack(side="left")
+            self.fases[clave] = chip
+
         cifras = tk.Frame(resumen, bg=c["panel"])
         cifras.pack(fill="x")
         self.cifras = {}
         for clave, titulo in [
             ("tokens", "tokens"), ("simbolos", "símbolos"),
-            ("errores", "errores"),
+            ("lexico", "léxicos"), ("sintactico", "sintácticos"),
         ]:
             bloque = tk.Frame(cifras, bg=c["panel"])
-            bloque.pack(side="left", padx=(0, 28))
+            bloque.pack(side="left", padx=(0, 20))
             numero = tk.Label(
                 bloque, text="0", bg=c["panel"], fg=c["tinta"],
-                font=(self.ui, 22, "bold")
+                font=(self.ui, 20, "bold")
             )
             numero.pack(side="left")
             tk.Label(
@@ -632,6 +785,7 @@ class EstudioOhmex:
             ("Flujo", self._vista_flujo(contenedor)),
             ("Tokens", self._vista_tokens(contenedor)),
             ("Símbolos", self._vista_simbolos(contenedor)),
+            ("AST", self._vista_ast(contenedor)),
             ("Catálogo", self._vista_catalogo(contenedor)),
         ])
         self.pestanas = {}
@@ -691,9 +845,12 @@ class EstudioOhmex:
         for clave in CATEGORIAS:
             tabla.tag_configure(clave, foreground=c[clave])
         tabla.tag_configure("error", foreground=c["rojo"])
-        tabla.tag_configure(
-            "presente", background=c["rojo_tinte"], foreground=c["rojo"]
-        )
+        for fase, datos in FASES.items():
+            tabla.tag_configure(fase, foreground=c[datos["color"]])
+            tabla.tag_configure(
+                f"presente_{fase}", background=c[datos["tinte"]],
+                foreground=c[datos["color"]]
+            )
 
     def _vista_flujo(self, padre):
         c = self.c
@@ -719,6 +876,13 @@ class EstudioOhmex:
             "ficha_error", font=(self.mono, 11, "bold")
         )
         self.flujo.tag_configure("ficha_eof", font=(self.mono, 9))
+        # Token donde el parser detectó un error (tiene prioridad sobre
+        # el color de su categoría porque se crea después)
+        self.flujo.tag_configure("ficha_sint", underline=True)
+        # Símbolo que falta: ficha "fantasma" que no existe en el código
+        self.flujo.tag_configure(
+            "ficha_falta", font=(self.mono, 10, "bold italic")
+        )
         self.flujo.tag_configure("encima", relief="solid", borderwidth=1)
         self._configurar_marcas_flujo()
         self.flujo.configure(state="disabled")
@@ -737,6 +901,13 @@ class EstudioOhmex:
             "ficha_error", foreground=c["rojo"], background=c["rojo_tinte"]
         )
         self.flujo.tag_configure("ficha_eof", foreground=c["tinta_tenue"])
+        self.flujo.tag_configure(
+            "ficha_sint", foreground=c["sintactico"],
+            background=c["sintactico_tinte"]
+        )
+        self.flujo.tag_configure(
+            "ficha_falta", foreground=c["hoja"], background=c["sintactico"]
+        )
 
     def _vista_tokens(self, padre):
         marco, self.tabla_tokens = self._tabla(padre, [
@@ -768,10 +939,60 @@ class EstudioOhmex:
         self.tabla_simbolos.bind("<<TreeviewSelect>>", self._simbolo_elegido)
         return contenedor
 
+    def _vista_ast(self, padre):
+        c = self.c
+        contenedor = tk.Frame(padre, bg=c["hoja"])
+
+        herramientas = tk.Frame(contenedor, bg=c["hoja"], padx=8, pady=6)
+        herramientas.pack(fill="x")
+        self.botones_ast = {}
+        for clave, texto, accion in [
+            ("expandir", "Expandir", lambda: self._abrir_ramas_ast(True)),
+            ("contraer", "Contraer", lambda: self._abrir_ramas_ast(False)),
+            ("dot", "Exportar DOT", lambda: self._exportar_ast("dot")),
+            ("json", "Exportar JSON", lambda: self._exportar_ast("json")),
+        ]:
+            boton = self._boton(herramientas, texto, accion)
+            boton.configure(
+                font=(self.ui, 9), padx=8, pady=3,
+                disabledforeground=c["tinta_tenue"]
+            )
+            boton.pack(side="left" if clave in ("expandir", "contraer")
+                       else "right", padx=(0, 4))
+            self.botones_ast[clave] = boton
+        self._linea(contenedor).pack(fill="x")
+
+        self.detalle_ast = tk.Label(
+            contenedor, bg=c["panel"], fg=c["tinta_suave"],
+            font=(self.mono, 9), anchor="w", justify="left", padx=12,
+            pady=6
+        )
+        self.detalle_ast.pack(side="bottom", fill="x")
+        self._linea(contenedor).pack(side="bottom", fill="x")
+
+        zona = tk.Frame(contenedor, bg=c["hoja"])
+        zona.pack(fill="both", expand=True)
+        marco, self.tabla_ast = self._tabla(zona, [
+            ("pos", "Ln:Col", 70, False),
+        ])
+        self.tabla_ast.configure(show="tree headings")
+        self.tabla_ast.heading("#0", text="Estructura", anchor="w")
+        self.tabla_ast.column("#0", width=340, minwidth=200, stretch=True)
+        marco.pack(fill="both", expand=True)
+        self.tabla_ast.bind("<<TreeviewSelect>>", self._nodo_elegido)
+
+        # Mensaje encima del árbol cuando no hay AST
+        self.ast_vacio = tk.Label(
+            zona, bg=c["hoja"], fg=c["tinta_tenue"], font=(self.ui, 10),
+            justify="center"
+        )
+        return contenedor
+
     def _vista_catalogo(self, padre):
         marco, self.tabla_catalogo = self._tabla(padre, [
-            ("codigo", "Código", 80, False),
-            ("descripcion", "Descripción", 480, True),
+            ("codigo", "Código", 70, False),
+            ("fase", "Fase", 120, False),
+            ("descripcion", "Descripción", 440, True),
         ])
         return marco
 
@@ -975,18 +1196,18 @@ class EstudioOhmex:
                 return len(codigo)
             return inicios[linea - 1] + columna - 1
 
-        self.tokens, self.errores = [], []
+        # Segunda fase. Si el parser falla por un error interno se
+        # conservan los resultados léxicos.
+        self.fallo_parser = None
+        ast, errores_parser = None, []
+        try:
+            ast, errores_parser = analizar_con_ast(crudos)
+        except Exception as exc:  # noqa: BLE001 - se informa en la UI
+            self.fallo_parser = exc
+
+        self.tokens = []
         for token in crudos:
-            if token.tipo == "EOF":
-                continue
-            if token.tipo == "ERROR_LEXICO":
-                codigo_error, lexema, mensaje, linea, columna = token.valor
-                inicio = desplazamiento(linea, columna)
-                self.errores.append({
-                    "codigo": codigo_error, "lexema": lexema,
-                    "mensaje": mensaje, "linea": linea, "columna": columna,
-                    "inicio": inicio, "fin": inicio + max(1, len(lexema)),
-                })
+            if token.tipo in ("EOF", "ERROR_LEXICO"):
                 continue
             inicio = desplazamiento(token.linea, token.columna)
             self.tokens.append({
@@ -996,23 +1217,69 @@ class EstudioOhmex:
                 "inicio": inicio, "fin": inicio + max(1, len(token.lexema)),
             })
 
+        self.errores, self.errores_sint = [], []
+        for dato in reunir_diagnosticos(crudos, errores_parser):
+            inicio = desplazamiento(dato.linea, dato.columna)
+            error = {
+                "codigo": dato.codigo, "lexema": dato.lexema,
+                "mensaje": dato.mensaje, "linea": dato.linea,
+                "columna": dato.columna, "inicio": inicio,
+            }
+            if dato.tipo == "Léxico":
+                error.update(fase="lexico", fin=inicio + max(1, len(dato.lexema)))
+                self.errores.append(error)
+                continue
+            error.update(
+                fase="sintactico", encontrado=dato.encontrado,
+                esperados=dato.esperados, insercion=dato.es_insercion,
+                linea_det=dato.linea_encontrado,
+                columna_det=dato.columna_encontrado,
+            )
+            if dato.es_insercion:
+                # El símbolo falta: se marca el carácter anterior (o el
+                # siguiente si el punto de inserción abre la línea)
+                if dato.columna > 1:
+                    error["inicio"], error["fin"] = inicio - 1, inicio
+                else:
+                    error["fin"] = inicio + 1
+                error["punto"] = inicio
+            elif dato.encontrado == "EOF":
+                # EOF no tiene lexema: se marca el último carácter visible
+                ultimo = len(codigo.rstrip())
+                error["inicio"], error["fin"] = max(0, ultimo - 1), ultimo
+            else:
+                error["fin"] = inicio + max(1, len(dato.lexema))
+            self.errores_sint.append(error)
+
+        sin_errores = not self.errores and not self.errores_sint
+        if ast is not None and sin_errores and self.fallo_parser is None:
+            self.ast_actual, self.codigo_ast = ast, codigo
+        else:
+            self.ast_actual, self.codigo_ast = None, None
+
         self._marcar_editor(codigo)
         self._llenar_problemas()
         self._llenar_resumen()
         self._llenar_flujo()
         self._llenar_tokens()
         self._llenar_simbolos()
+        self._llenar_ast()
         self._llenar_catalogo()
         self._actualizar_estado()
         self._cursor_movido()
         self._programar_redibujo()
 
-        if cambiar_vista and self.errores:
+        if self.fallo_parser is not None and cambiar_vista:
+            messagebox.showerror(
+                "Error de ejecución",
+                f"El parser no pudo completar el análisis:\n{self.fallo_parser}"
+            )
+        if cambiar_vista and not sin_errores:
             self.tabla_problemas.focus_set()
 
     def _marcar_editor(self, codigo):
         for marca in [f"sx_{c}" for c in CATEGORIAS] + [
-            "sx_comentario", "error"
+            "sx_comentario", "error", "error_sint"
         ]:
             self.editor.tag_remove(marca, "1.0", "end")
 
@@ -1024,6 +1291,11 @@ class EstudioOhmex:
         for error in self.errores:
             self.editor.tag_add(
                 "error", f"1.0+{error['inicio']}c", f"1.0+{error['fin']}c"
+            )
+        for error in self.errores_sint:
+            self.editor.tag_add(
+                "error_sint",
+                f"1.0+{error['inicio']}c", f"1.0+{error['fin']}c"
             )
 
         # Los comentarios no son tokens: están en los huecos entre ellos
@@ -1045,6 +1317,10 @@ class EstudioOhmex:
         for error in self.errores:
             for desfase in range(error["lexema"].count("\n") + 1):
                 self.lineas_con_error.add(error["linea"] + desfase)
+        self.lineas_con_error_sint = {
+            int(self.editor.index(f"1.0+{e['inicio']}c").split(".")[0])
+            for e in self.errores_sint
+        }
 
         self._todos = sorted(
             self.tokens + self.errores, key=lambda t: t["inicio"]
@@ -1055,30 +1331,84 @@ class EstudioOhmex:
     # Rellenar paneles
     # ------------------------------------------------------------------
     def _llenar_problemas(self):
-        c = self.c
         tabla = self.tabla_problemas
         tabla.delete(*tabla.get_children())
         self._problemas = {}
-        for error in self.errores:
-            fila = tabla.insert("", "end", tags=("error",), values=(
-                error["codigo"],
-                f"{error['mensaje']}  ·  {visible(error['lexema'])}",
+        todos = sorted(
+            self.errores + self.errores_sint,
+            key=lambda e: (e["linea"], e["columna"])
+        )
+        for error in todos:
+            if self._filtro not in ("todos", error["fase"]):
+                continue
+            fase = FASES[error["fase"]]
+            if error["fase"] == "lexico":
+                hallado = visible(error["lexema"])
+            elif error["insercion"]:
+                hallado = f"falta {simbolo_faltante(error['codigo'])}"
+            elif error["encontrado"] == "EOF":
+                hallado = "fin del archivo"
+            else:
+                hallado = f"encontró {visible(error['lexema'])}"
+            fila = tabla.insert("", "end", tags=(error["fase"],), values=(
+                f"{fase['simbolo']} {fase['nombre']}", error["codigo"],
+                f"{error['mensaje']}  ·  {recortar(hallado)}",
                 f"Ln {error['linea']}, Col {error['columna']}",
             ))
             self._problemas[fila] = error
 
-        total = len(self.errores)
-        self.insignia.configure(
-            text=str(total),
-            bg=c["rojo_tinte"] if total else c["margen"],
-            fg=c["rojo"] if total else c["tinta_suave"]
-        )
-        if total:
+        self._pintar_filtros()
+        if todos:
             self.sin_problemas.pack_forget()
             tabla.pack(fill="both", expand=True)
         else:
             tabla.pack_forget()
             self.sin_problemas.pack(fill="x", pady=10)
+        self._mostrar_detalle_problema(None)
+
+    def _mostrar_detalle_problema(self, error):
+        c = self.c
+        if error is None:
+            if self.fallo_parser is not None:
+                texto = ("El parser no pudo terminar: solo se muestran "
+                         "resultados léxicos.")
+                color = c["rojo"]
+            elif self.errores and self.errores_sint:
+                texto = ("Selecciona un problema para ver el detalle. Con "
+                         "errores léxicos el parser se recupera y puede "
+                         "omitir zonas dañadas.")
+                color = c["tinta_tenue"]
+            elif self.errores or self.errores_sint:
+                texto = "Selecciona un problema para ver el detalle."
+                color = c["tinta_tenue"]
+            else:
+                texto = "Análisis léxico y sintáctico correcto · AST listo."
+                color = c["verde"]
+            self.detalle_problema.configure(text=texto, fg=color)
+            return
+
+        fase = FASES[error["fase"]]
+        partes = [f"{fase['simbolo']} {error['codigo']} ({fase['nombre']})"]
+        if error["fase"] == "sintactico":
+            if error["encontrado"] == "EOF":
+                encontrado = "EOF"
+            else:
+                encontrado = (f"{error['encontrado']} "
+                              f"{visible(error['lexema'])!r}")
+            partes.append(f"Encontrado: {recortar(encontrado, 50)}")
+            if error["esperados"]:
+                partes.append(f"Esperados: {', '.join(error['esperados'])}")
+            if error["insercion"]:
+                partes.append(
+                    f"Insertar {simbolo_faltante(error['codigo'])!r} en "
+                    f"Ln {error['linea']}, Col {error['columna']} "
+                    f"(detectado en Ln {error['linea_det']}, "
+                    f"Col {error['columna_det']})"
+                )
+        else:
+            partes.append(f"Lexema: {recortar(visible(error['lexema']), 50)!r}")
+        texto = "   ·   ".join(partes) + f"\n→ {sugerencia(error['codigo'])}"
+        self.detalle_problema.configure(text=texto, fg=c[fase["color"]])
 
     def _llenar_resumen(self):
         simbolos = {
@@ -1087,10 +1417,35 @@ class EstudioOhmex:
         }
         self.cifras["tokens"].configure(text=str(len(self.tokens)))
         self.cifras["simbolos"].configure(text=str(len(simbolos)))
-        self.cifras["errores"].configure(
-            text=str(len(self.errores)),
-            fg=self.c["rojo"] if self.errores else self.c["tinta"]
-        )
+        c = self.c
+        for clave, lista in (("lexico", self.errores),
+                             ("sintactico", self.errores_sint)):
+            color = c[FASES[clave]["color"]] if lista else c["tinta"]
+            texto = str(len(lista))
+            if clave == "sintactico" and self.fallo_parser is not None:
+                texto, color = "—", c["rojo"]
+            self.cifras[clave].configure(text=texto, fg=color)
+
+        # Recorrido de fases
+        def poner(chip, texto, fondo, color):
+            self.fases[chip].configure(text=texto, bg=c[fondo], fg=c[color])
+
+        if self.errores:
+            poner("lexico", f"● Léxico · {len(self.errores)}",
+                  "rojo_tinte", "rojo")
+        else:
+            poner("lexico", "✓ Léxico", "verde_tinte", "verde")
+        if self.fallo_parser is not None:
+            poner("sintactico", "✕ Sintáctico · fallo", "rojo_tinte", "rojo")
+        elif self.errores_sint:
+            poner("sintactico", f"▲ Sintáctico · {len(self.errores_sint)}",
+                  "sintactico_tinte", "sintactico")
+        else:
+            poner("sintactico", "✓ Sintáctico", "verde_tinte", "verde")
+        if self.ast_actual is not None:
+            poner("ast", "✓ AST", "verde_tinte", "verde")
+        else:
+            poner("ast", "AST no disponible", "margen", "tinta_tenue")
         self.conteo = Counter(t["cat"] for t in self.tokens)
         for clave, (etiqueta, nombre) in self.leyenda.items():
             etiqueta.configure(text=f"{nombre}  {self.conteo.get(clave, 0)}")
@@ -1124,10 +1479,29 @@ class EstudioOhmex:
             if etiqueta.startswith("t#"):
                 flujo.tag_delete(etiqueta)
 
+        # Errores sintácticos: el token donde se detectó se marca, y el
+        # símbolo que falta se muestra como ficha aparte.
+        sint_en_token = {}
+        sint_en_eof = None
+        faltantes = []
+        for error in self.errores_sint:
+            if error["insercion"]:
+                faltantes.append(("falta", error))
+            elif error["encontrado"] == "EOF":
+                sint_en_eof = sint_en_eof or error
+            else:
+                sint_en_token.setdefault(error["inicio"], error)
+
+        def orden(par):
+            clase, datos = par
+            if clase == "falta":
+                return (datos["punto"], 0)
+            return (datos["inicio"], 1)
+
         elementos = sorted(
             [("token", t) for t in self.tokens]
-            + [("error", e) for e in self.errores],
-            key=lambda par: par[1]["inicio"]
+            + [("error", e) for e in self.errores] + faltantes,
+            key=orden
         )
         if not elementos:
             flujo.insert(
@@ -1145,31 +1519,43 @@ class EstudioOhmex:
                 flujo.insert("end", f"{linea_actual:>3}  ", "num")
 
             etiqueta = f"t#{numero}"
-            estilo = (
-                "ficha_error" if clase == "error"
-                else f"ficha_{elemento['cat']}"
-            )
-            flujo.insert(
-                "end", f" {visible(elemento['lexema'])} ", (estilo, etiqueta)
-            )
+            if clase == "falta":
+                estilos = ("ficha_falta",)
+                texto = f"▲ falta {simbolo_faltante(elemento['codigo'])}"
+            elif clase == "error":
+                estilos = ("ficha_error",)
+                texto = f"● {visible(elemento['lexema'])}"
+            else:
+                estilos = (f"ficha_{elemento['cat']}",)
+                texto = visible(elemento["lexema"])
+                fallo = sint_en_token.get(elemento["inicio"])
+                if fallo is not None:
+                    # Al pasar por encima se describe el error, no el token
+                    estilos += ("ficha_sint",)
+                    clase, elemento = "sintactico", fallo
+                    texto = f"▲ {texto}"
+            flujo.insert("end", f" {texto} ", estilos + (etiqueta,))
             flujo.insert("end", " ")
-            flujo.tag_bind(
-                etiqueta, "<Enter>",
-                lambda e, t=etiqueta, c=clase, d=elemento:
-                    self._ficha_encima(t, c, d)
-            )
-            flujo.tag_bind(
-                etiqueta, "<Leave>",
-                lambda e, t=etiqueta: self._ficha_fuera(t)
-            )
-            flujo.tag_bind(
-                etiqueta, "<Button-1>",
-                lambda e, d=elemento: self._ir_a(d)
-            )
+            self._enlazar_ficha(etiqueta, clase, elemento)
         flujo.insert("end", "\n")
         flujo.insert("end", f"{'':>3}  ", "num")
-        flujo.insert("end", "EOF", "ficha_eof")
+        if sint_en_eof is not None:
+            flujo.insert("end", " ▲ EOF ", ("ficha_sint", "t#eof"))
+            self._enlazar_ficha("t#eof", "sintactico", sint_en_eof)
+        else:
+            flujo.insert("end", "EOF", "ficha_eof")
         flujo.configure(state="disabled")
+
+    def _enlazar_ficha(self, etiqueta, clase, datos):
+        flujo = self.flujo
+        flujo.tag_bind(
+            etiqueta, "<Enter>",
+            lambda e: self._ficha_encima(etiqueta, clase, datos)
+        )
+        flujo.tag_bind(
+            etiqueta, "<Leave>", lambda e: self._ficha_fuera(etiqueta)
+        )
+        flujo.tag_bind(etiqueta, "<Button-1>", lambda e: self._ir_a(datos))
 
     def _ficha_encima(self, etiqueta, clase, datos):
         rango = self.flujo.tag_ranges(etiqueta)
@@ -1221,28 +1607,47 @@ class EstudioOhmex:
     def _llenar_catalogo(self):
         tabla = self.tabla_catalogo
         tabla.delete(*tabla.get_children())
-        presentes = {e["codigo"] for e in self.errores}
-        for numero, (codigo, descripcion) in enumerate(
-            sorted(ERRORES_LEXICOS.items())
-        ):
+        presentes = {e["codigo"] for e in self.errores + self.errores_sint}
+        catalogo = [("lexico", c, d) for c, d in sorted(ERRORES_LEXICOS.items())]
+        catalogo += [
+            ("sintactico", c, d) for c, d in sorted(ERRORES_SINTACTICOS.items())
+        ]
+        for numero, (fase, codigo, descripcion) in enumerate(catalogo):
+            datos = FASES[fase]
             if codigo in presentes:
-                etiquetas = ["presente"]
+                etiquetas = [f"presente_{fase}"]
                 descripcion = f"{descripcion}   ← en este archivo"
             else:
                 etiquetas = ["par"] if numero % 2 else []
-            tabla.insert(
-                "", "end", tags=etiquetas, values=(codigo, descripcion)
-            )
+            tabla.insert("", "end", tags=etiquetas, values=(
+                codigo, f"{datos['simbolo']} {datos['nombre']}", descripcion
+            ))
 
     def _actualizar_estado(self):
-        total = len(self.errores)
-        if total:
-            plural = "error léxico" if total == 1 else "errores léxicos"
+        c = self.c
+        lexicos, sintacticos = len(self.errores), len(self.errores_sint)
+        if lexicos:
+            plural = "error léxico" if lexicos == 1 else "errores léxicos"
+            self.estado.configure(text=f"●  {lexicos} {plural}", fg=c["rojo"])
+        elif not sintacticos and self.fallo_parser is None:
             self.estado.configure(
-                text=f"●  {total} {plural}", fg=self.c["rojo"]
+                text="✓  Sin errores · AST listo", fg=c["verde"]
             )
         else:
-            self.estado.configure(text="●  Sin errores", fg=self.c["verde"])
+            self.estado.configure(text="")
+
+        if self.fallo_parser is not None:
+            self.estado_sint.configure(
+                text="✕  Fallo del parser", fg=c["rojo"]
+            )
+        elif sintacticos:
+            plural = ("error sintáctico" if sintacticos == 1
+                      else "errores sintácticos")
+            self.estado_sint.configure(
+                text=f"▲  {sintacticos} {plural}", fg=c["sintactico"]
+            )
+        else:
+            self.estado_sint.configure(text="")
 
     # ==================================================================
     # Navegación y cursor
@@ -1250,8 +1655,10 @@ class EstudioOhmex:
     @staticmethod
     def _describir(clase, datos):
         posicion = f"Ln {datos['linea']}, Col {datos['columna']}"
+        if clase in ("sintactico", "falta"):
+            return f"▲ {datos['codigo']} · {datos['mensaje']}  ({posicion})"
         if clase == "error":
-            return (f"{datos['codigo']} · {visible(datos['lexema'])} · "
+            return (f"● {datos['codigo']} · {visible(datos['lexema'])} · "
                     f"{datos['mensaje']}  ({posicion})")
         valor = "" if datos["valor"] is None else f" = {datos['valor']!r}"
         return f"{datos['tipo']} · {visible(datos['lexema'])}{valor}  ({posicion})"
@@ -1268,6 +1675,11 @@ class EstudioOhmex:
 
         # Token bajo el cursor (o el que termina justo antes)
         desplazamiento = len(self.editor.get("1.0", "insert"))
+        # Los errores sintácticos tienen prioridad sobre el token
+        for error in self.errores_sint:
+            if error["inicio"] <= desplazamiento <= error["fin"]:
+                self.var_token.set(self._describir("sintactico", error))
+                return
         indice = bisect.bisect_right(self.inicios_tokens, desplazamiento) - 1
         if 0 <= indice < len(self._todos):
             elemento = self._todos[indice]
@@ -1277,14 +1689,17 @@ class EstudioOhmex:
                 return
         self.var_token.set("")
 
-    def _ir_a(self, datos):
+    def _ir_a(self, datos, enfocar=True):
         inicio = f"1.0+{datos['inicio']}c"
         fin = f"1.0+{datos['fin']}c"
+        # En una inserción, el cursor va donde hay que escribir el símbolo
+        cursor = f"1.0+{datos.get('punto', datos['inicio'])}c"
         self.editor.tag_remove("destello", "1.0", "end")
         self.editor.tag_add("destello", inicio, fin)
-        self.editor.mark_set("insert", inicio)
-        self.editor.see(inicio)
-        self.editor.focus_set()
+        self.editor.mark_set("insert", cursor)
+        self.editor.see(cursor)
+        if enfocar:
+            self.editor.focus_set()
         self._cursor_movido()
         self.ventana.after(
             1200, lambda: self.editor.tag_remove("destello", "1.0", "end")
@@ -1293,7 +1708,10 @@ class EstudioOhmex:
     def _problema_elegido(self, _evento=None):
         seleccion = self.tabla_problemas.selection()
         if seleccion and seleccion[0] in self._problemas:
-            self._ir_a(self._problemas[seleccion[0]])
+            error = self._problemas[seleccion[0]]
+            self._mostrar_detalle_problema(error)
+            # Sin quitar el foco, para recorrer la lista con las flechas
+            self._ir_a(error, enfocar=False)
 
     def _token_elegido(self, _evento=None):
         seleccion = self.tabla_tokens.selection()
@@ -1304,6 +1722,143 @@ class EstudioOhmex:
         seleccion = self.tabla_simbolos.selection()
         if seleccion and seleccion[0] in self._filas_simbolos:
             self._ir_a(self._filas_simbolos[seleccion[0]])
+
+    # ==================================================================
+    # AST
+    # ==================================================================
+    def _llenar_ast(self):
+        tabla = self.tabla_ast
+        tabla.delete(*tabla.get_children())
+        self._filas_ast = {}
+        ast = self.ast_actual
+        estado = "normal" if ast is not None else "disabled"
+        for boton in self.botones_ast.values():
+            boton.configure(state=estado)
+
+        if ast is None:
+            if self.fallo_parser is not None:
+                mensaje = "AST no disponible\nel parser no pudo terminar"
+            else:
+                partes = []
+                if self.errores:
+                    partes.append(f"● {len(self.errores)} léxicos")
+                if self.errores_sint:
+                    partes.append(f"▲ {len(self.errores_sint)} sintácticos")
+                mensaje = ("AST no disponible\ncorrige los errores: "
+                           + "  ".join(partes))
+            self.ast_vacio.configure(text=mensaje)
+            self.ast_vacio.place(relx=0, rely=0, relwidth=1, relheight=1)
+            self.detalle_ast.configure(text="")
+            return
+
+        self.ast_vacio.place_forget()
+        # Recorrido en preorden; los campos del nodo definen sus hijos
+        pendientes = [("", "", ast)]
+        while pendientes:
+            padre, relacion, nodo = pendientes.pop()
+            titulo = etiqueta_nodo(nodo).rsplit("\n", 1)[0]
+            texto = f"{relacion}  ·  {titulo}" if relacion else titulo
+            fila = tabla.insert(
+                padre, "end", text=texto, open=True,
+                values=(f"{nodo.linea}:{nodo.columna}",),
+                tags=(CATEGORIA_NODO.get(nodo.tipo, "puntuacion"),)
+            )
+            self._filas_ast[fila] = nodo
+            hijos = []
+            for campo in fields(nodo):
+                valor = getattr(nodo, campo.name)
+                if isinstance(valor, Nodo):
+                    hijos.append((fila, campo.name, valor))
+                elif isinstance(valor, tuple):
+                    nombre = ("sentencia" if campo.name == "sentencias"
+                              else campo.name)
+                    hijos.extend(
+                        (fila, f"{nombre} {i}", hijo)
+                        for i, hijo in enumerate(valor, 1)
+                        if isinstance(hijo, Nodo)
+                    )
+            pendientes.extend(reversed(hijos))
+        self.detalle_ast.configure(
+            text=f"{len(self._filas_ast)} nodos · {len(ast.sentencias)} "
+                 "sentencias principales · selecciona un nodo"
+        )
+
+    def _abrir_ramas_ast(self, abrir):
+        for fila in self._filas_ast:
+            if self.tabla_ast.get_children(fila):
+                self.tabla_ast.item(fila, open=abrir)
+
+    def _nodo_elegido(self, _evento=None):
+        seleccion = self.tabla_ast.selection()
+        if not seleccion or seleccion[0] not in self._filas_ast:
+            return
+        nodo = self._filas_ast[seleccion[0]]
+        partes = [nodo.tipo, f"Ln {nodo.linea}, Col {nodo.columna}"]
+        for campo in fields(nodo):
+            if campo.name in ("linea", "columna"):
+                continue
+            valor = getattr(nodo, campo.name)
+            if isinstance(valor, Nodo):
+                valor = etiqueta_nodo(valor).rsplit("\n", 1)[0]
+            elif isinstance(valor, tuple):
+                valor = f"{len(valor)} elementos"
+            partes.append(f"{campo.name}: {valor}")
+        self.detalle_ast.configure(text="   ·   ".join(partes))
+
+        # Resaltar en el editor (solo si el texto no cambió desde el análisis)
+        if self.codigo_ast != self.editor.get("1.0", "end-1c"):
+            return
+        inicio = self.editor.index(f"{nodo.linea}.{max(0, nodo.columna - 1)}")
+        fin = self.editor.index(f"{inicio} wordend")
+        if self.editor.compare(fin, "<=", inicio):
+            fin = self.editor.index(f"{inicio}+1c")
+        desde = len(self.editor.get("1.0", inicio))
+        hasta = desde + len(self.editor.get(inicio, fin))
+        self._ir_a({"inicio": desde, "fin": hasta}, enfocar=False)
+
+    def _exportar_ast(self, formato):
+        if formato not in ("json", "dot"):
+            raise ValueError("Formato AST no admitido")
+        vigente = (self.ast_actual is not None
+                   and self.codigo_ast == self.editor.get("1.0", "end-1c"))
+        if not vigente:
+            return False
+        extension = "." + formato
+        nombre = self.archivo_actual.stem if self.archivo_actual else "ast"
+        ruta = filedialog.asksaveasfilename(
+            title=f"Exportar AST a {formato.upper()}",
+            initialfile=nombre + extension, defaultextension=extension,
+            filetypes=[(formato.upper(), "*" + extension)]
+        )
+        if not ruta:
+            return False
+        destino = Path(ruta)
+        if destino.suffix.lower() != extension:
+            messagebox.showerror(
+                "Extensión incorrecta", f"El archivo debe terminar en {extension}."
+            )
+            return False
+        try:
+            fuente = self.archivo_actual
+            if fuente is not None and (
+                destino.resolve() == fuente.resolve()
+                or (destino.exists() and fuente.exists()
+                    and destino.samefile(fuente))
+            ):
+                messagebox.showerror(
+                    "Destino incorrecto",
+                    "No se puede sobrescribir el código fuente."
+                )
+                return False
+            exportador = exportar_json if formato == "json" else exportar_dot
+            exportador(self.ast_actual, destino)
+        except (OSError, UnicodeError, ValueError, RecursionError) as exc:
+            messagebox.showerror("No se pudo exportar el AST", str(exc))
+            return False
+        self.detalle_ast.configure(
+            text=f"✓ AST exportado a {formato.upper()}: {destino.name}"
+        )
+        return True
 
     # ==================================================================
     # Números de línea
@@ -1320,7 +1875,7 @@ class EstudioOhmex:
         lienzo.delete("all")
 
         total = int(self.editor.index("end-1c").split(".")[0])
-        ancho = 26 + max(2, len(str(total))) * 9
+        ancho = 34 + max(2, len(str(total))) * 9
         if int(lienzo.cget("width")) != ancho:
             lienzo.configure(width=ancho)
         linea_cursor = int(self.editor.index("insert").split(".")[0])
@@ -1334,12 +1889,23 @@ class EstudioOhmex:
                 break
             y, alto, base = info[1], info[3], info[4]
             numero = int(indice.split(".")[0])
-            if numero in self.lineas_con_error:
-                color = c["rojo"]
+            centro = y + alto / 2
+            lexico = numero in self.lineas_con_error
+            sintactico = numero in self.lineas_con_error_sint
+            if lexico:
                 lienzo.create_oval(
-                    6, y + alto / 2 - 3, 12, y + alto / 2 + 3,
+                    5, centro - 3.5, 12, centro + 3.5,
                     fill=c["rojo"], outline=""
                 )
+            if sintactico:
+                lienzo.create_polygon(
+                    18, centro - 4, 22.5, centro + 3.5, 13.5, centro + 3.5,
+                    fill=c["sintactico"], outline=""
+                )
+            if lexico:
+                color = c["rojo"]
+            elif sintactico:
+                color = c["sintactico"]
             elif numero == linea_cursor:
                 color = c["tinta"]
             else:
