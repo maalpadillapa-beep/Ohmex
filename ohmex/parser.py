@@ -39,11 +39,18 @@ class Parser:
 
         self.tokens = tokens
         self.posicion = 0
+        # Parentesis abiertos en la expresion actual. Solo dentro de un
+        # parentesis el token PAR_CIERRA puede terminar una expresion.
+        self.nivel_parentesis = 0
         self.errores: list[ErrorSintactico] = []
         self.hay_errores_lexicos = any(t.tipo == "ERROR_LEXICO" for t in tokens)
 
     def actual(self) -> Token:
         return self.tokens[self.posicion]
+
+    def fin_expresion(self) -> tuple[str, ...]:
+        # Un ')' sin '(' abierto no termina la expresion: es un sobrante.
+        return FIN_EXPRESION if self.nivel_parentesis else ("PUNTO_COMA",)
 
     def comprobar_error_lexico(self):
         if self.actual().tipo == "ERROR_LEXICO":
@@ -288,10 +295,10 @@ class Parser:
         self.comprobar_error_lexico()
 
         # Conservar el diagnostico de delimitadores faltantes.
-        if self.actual().tipo not in FIN_EXPRESION + LIMITE_SENTENCIA:
+        fin = self.fin_expresion()
+        if self.actual().tipo not in fin + LIMITE_SENTENCIA:
             raise ErrorSintactico(
-                "ES17", self.actual(),
-                ("OP_SERIE", "OP_PARALELO") + FIN_EXPRESION
+                "ES17", self.actual(), ("OP_SERIE", "OP_PARALELO") + fin
             )
 
         return resultado
@@ -346,23 +353,29 @@ class Parser:
 
         elif tipo == "PAR_ABRE":
             self.consumir("PAR_ABRE", "ES18")
-            resultado = self.expresion()
+            self.nivel_parentesis += 1
+            try:
+                resultado = self.expresion()
 
-            # Conservar la recuperacion y la ubicacion de insercion de ES16.
-            if self.actual().tipo in ("PUNTO_COMA",) + LIMITE_SENTENCIA:
-                self.errores.append(self.error_delimitador_faltante(
-                    "ES16", "PAR_CIERRA"
-                ))
-                return None
+                # Conservar la recuperacion y la ubicacion de insercion de ES16.
+                if self.actual().tipo in ("PUNTO_COMA",) + LIMITE_SENTENCIA:
+                    self.errores.append(self.error_delimitador_faltante(
+                        "ES16", "PAR_CIERRA"
+                    ))
+                    return None
 
-            self.consumir("PAR_CIERRA", "ES16")
-            return resultado
+                self.consumir("PAR_CIERRA", "ES16")
+                return resultado
+            finally:
+                # Tambien si la expresion interna lanza un error.
+                self.nivel_parentesis -= 1
 
         else:
             error = ErrorSintactico("ES15", self.actual(), INICIO_FACTOR)
 
-            # Recuperacion local: no crear nodos ficticios.
-            if tipo in ("OP_SERIE", "OP_PARALELO") + FIN_EXPRESION:
+            # Recuperacion local: no crear nodos ficticios. Un ')' sobrante
+            # no permite recuperarse aqui; se descarta la sentencia.
+            if tipo in ("OP_SERIE", "OP_PARALELO") + self.fin_expresion():
                 self.errores.append(error)
                 return None
 

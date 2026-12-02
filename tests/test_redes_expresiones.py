@@ -201,14 +201,14 @@ class TestRedesExpresiones(unittest.TestCase):
 
             with self.subTest(expresion=expresion):
 
+                # Fuera de parentesis, ')' no es un final valido.
                 self.comprobar_error(
                     f'red Rc = {expresion};',
                     "ES17",
                     (
                         "OP_SERIE",
                         "OP_PARALELO",
-                        "PUNTO_COMA",
-                        "PAR_CIERRA"
+                        "PUNTO_COMA"
                     )
                 )
 
