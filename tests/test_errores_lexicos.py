@@ -6,7 +6,7 @@ from ohmex.lexer import analizar
 
 class TestErroresLexicos(unittest.TestCase):
 
-    # Comprobar los 13 errores del documento
+    # Comprobar los 14 errores del documento
     def test_todos_los_errores(self):
 
         casos = {
@@ -22,7 +22,8 @@ class TestErroresLexicos(unittest.TestCase):
             "E10": "|",
             "E11": "-",
             "E12": "[",
-            "E13": "3,5V"
+            "E13": "3,5V",
+            "E14": "resiste"
         }
 
         for codigo_error, lexema in casos.items():

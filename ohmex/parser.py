@@ -45,13 +45,30 @@ class Parser:
     def actual(self) -> Token:
         return self.tokens[self.posicion]
 
+    def reservada_mal_escrita(self) -> bool:
+        token = self.actual()
+        return token.tipo == "ERROR_LEXICO" and token.valor[0] == "E14"
+
     def comprobar_error_lexico(self):
         if self.actual().tipo == "ERROR_LEXICO":
             raise InterrupcionLexica()
 
-    def consumir(self, tipo: str, codigo_error: str) -> Token:
-        self.comprobar_error_lexico()
+    def identificador_lexicamente_invalido(self) -> bool:
         token = self.actual()
+        return (token.tipo == "ERROR_LEXICO" and token.valor is not None
+                and token.valor[0] == "E02")
+
+    def consumir(self, tipo: str, codigo_error: str) -> Token:
+        token = self.actual()
+
+        # Recuperacion local: E02 identifica un nombre mal formado.
+        # Consumirlo solo donde se espera un identificador para comprobar
+        # el resto de la estructura, sin alterar el token ni aceptar el AST.
+        if tipo == "IDENTIFICADOR" and self.identificador_lexicamente_invalido():
+            self.posicion += 1
+            return token
+
+        self.comprobar_error_lexico()
 
         if token.tipo != tipo:
             if codigo_error in ("ES09", "ES16"):
@@ -76,6 +93,11 @@ class Parser:
     def programa(self) -> NodoPrograma | None:
         inicio = nombre = None
         try:
+            # E14 conserva el diagnostico sintactico junto al lexico.
+            if self.reservada_mal_escrita():
+                self.errores.append(ErrorSintactico(
+                    "ES01", self.actual(), ("KW_CIRCUITO",)
+                ))
             inicio = self.consumir("KW_CIRCUITO", "ES01")
             nombre = self.consumir("CADENA", "ES02")
             self.comprobar_error_lexico()
@@ -190,6 +212,10 @@ class Parser:
             ))
 
     def sentencia(self) -> SentenciaAST | None:
+        if self.reservada_mal_escrita():
+            raise ErrorSintactico(
+                "ES05", self.actual(), INICIO_SENTENCIA + ("LLAVE_CIERRA",)
+            )
         self.comprobar_error_lexico()
         tipo = self.actual().tipo
 
@@ -337,6 +363,12 @@ class Parser:
 
     # Factor -> IDENTIFICADOR | PAR_ABRE Expresion PAR_CIERRA
     def factor(self) -> ExpresionAST | None:
+        # En una expresion, E02 ocupa el lugar de un factor identificador.
+        # No construir un nodo valido a partir de ese nombre danado.
+        if self.identificador_lexicamente_invalido():
+            self.consumir("IDENTIFICADOR", "ES18")
+            return None
+
         self.comprobar_error_lexico()
         tipo = self.actual().tipo
 

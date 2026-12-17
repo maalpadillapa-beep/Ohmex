@@ -16,7 +16,8 @@ ERRORES_LEXICOS = {
     "E10": "El operador de paralelo esta incompleto.",
     "E11": "El operador de conexion esta incompleto.",
     "E12": "El delimitador no esta definido en Ohmex.",
-    "E13": "Se utilizo una coma en lugar del punto decimal."
+    "E13": "Se utilizo una coma en lugar del punto decimal.",
+    "E14": "Palabra reservada mal escrita."
 }
 
 
@@ -25,7 +26,8 @@ def crear_error(
     codigo: str,
     lexema: str,
     linea: int,
-    columna: int
+    columna: int,
+    *, sugerencia: str | None = None
 ) -> Token:
 
     if codigo not in ERRORES_LEXICOS:
@@ -34,6 +36,8 @@ def crear_error(
         )
 
     mensaje = ERRORES_LEXICOS[codigo]
+    if sugerencia is not None:
+        mensaje += f" ¿Quisiste escribir '{sugerencia}'?"
 
     token = Token(
         tipo="ERROR_LEXICO",

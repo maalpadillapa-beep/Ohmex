@@ -16,8 +16,8 @@ sugerencias y la unión de diagnósticos):
 - Panel de "Problemas" con filtros por fase y detalle del error
   seleccionado (token encontrado, esperados y sugerencia).
 - Inspector con el recorrido de fases (Léxico → Sintáctico → AST),
-  resumen, barra de distribución y cinco vistas: Flujo, Tokens,
-  Símbolos, AST (con exportación a JSON y DOT) y Catálogo de errores.
+  resumen, barra de distribución y cuatro vistas: Flujo, Tabla de símbolos,
+  AST (con exportación a JSON y DOT) y Catálogo de errores.
 - Barra de estado con el token o error que está bajo el cursor.
 
 Solo usa la biblioteca estándar. Ejecutar con:
@@ -204,7 +204,6 @@ class EstudioOhmex:
         self._filtro = "todos"
         self._problemas = {}
         self._filas_tokens = {}
-        self._filas_simbolos = {}
         self._filas_ast = {}
         self._analisis_pendiente = None
         self._redibujo_pendiente = False
@@ -298,7 +297,7 @@ class EstudioOhmex:
         self._configurar_marcas_editor()
         self._configurar_marcas_flujo()
         for tabla in (
-            self.tabla_tokens, self.tabla_simbolos, self.tabla_catalogo,
+            self.tabla_tokens, self.tabla_catalogo,
             self.tabla_problemas, self.tabla_ast,
         ):
             self._configurar_marcas_tabla(tabla)
@@ -783,8 +782,7 @@ class EstudioOhmex:
 
         self.vistas = OrderedDict([
             ("Flujo", self._vista_flujo(contenedor)),
-            ("Tokens", self._vista_tokens(contenedor)),
-            ("Símbolos", self._vista_simbolos(contenedor)),
+            ("Tabla de símbolos", self._vista_tokens(contenedor)),
             ("AST", self._vista_ast(contenedor)),
             ("Catálogo", self._vista_catalogo(contenedor)),
         ])
@@ -918,26 +916,6 @@ class EstudioOhmex:
         ])
         self.tabla_tokens.bind("<<TreeviewSelect>>", self._token_elegido)
         return marco
-
-    def _vista_simbolos(self, padre):
-        contenedor = tk.Frame(padre, bg=self.c["hoja"])
-        marco, self.tabla_simbolos = self._tabla(contenedor, [
-            ("lexema", "Símbolo", 150, False),
-            ("categoria", "Categoría", 130, False),
-            ("pos", "1.ª aparición", 105, False),
-            ("usos", "Usos", 60, False),
-            ("valor", "Valor léxico", 200, True),
-        ])
-        tk.Label(
-            contenedor,
-            text="Tabla preliminar: identificadores, literales y cadenas; "
-                 "sin tipos ni relaciones semánticas.",
-            bg=self.c["hoja"], fg=self.c["tinta_tenue"], font=(self.ui, 9),
-            anchor="w", padx=12, pady=6
-        ).pack(side="bottom", fill="x")
-        marco.pack(fill="both", expand=True)
-        self.tabla_simbolos.bind("<<TreeviewSelect>>", self._simbolo_elegido)
-        return contenedor
 
     def _vista_ast(self, padre):
         c = self.c
@@ -1262,7 +1240,6 @@ class EstudioOhmex:
         self._llenar_resumen()
         self._llenar_flujo()
         self._llenar_tokens()
-        self._llenar_simbolos()
         self._llenar_ast()
         self._llenar_catalogo()
         self._actualizar_estado()
@@ -1581,29 +1558,6 @@ class EstudioOhmex:
             ))
             self._filas_tokens[fila] = token
 
-    def _llenar_simbolos(self):
-        tabla = self.tabla_simbolos
-        tabla.delete(*tabla.get_children())
-        self._filas_simbolos = {}
-        simbolos = OrderedDict()
-        for token in self.tokens:
-            if token["tipo"] not in CATEGORIAS_SIMBOLO:
-                continue
-            clave = (token["tipo"], token["lexema"])
-            if clave not in simbolos:
-                simbolos[clave] = [token, 0]
-            simbolos[clave][1] += 1
-        for numero, ((tipo, lexema), (primero, usos)) in enumerate(
-            simbolos.items()
-        ):
-            etiquetas = [primero["cat"]] + (["par"] if numero % 2 else [])
-            fila = tabla.insert("", "end", tags=etiquetas, values=(
-                visible(lexema), tipo,
-                f"{primero['linea']}:{primero['columna']}", usos,
-                repr(primero["valor"]),
-            ))
-            self._filas_simbolos[fila] = primero
-
     def _llenar_catalogo(self):
         tabla = self.tabla_catalogo
         tabla.delete(*tabla.get_children())
@@ -1717,11 +1671,6 @@ class EstudioOhmex:
         seleccion = self.tabla_tokens.selection()
         if seleccion and seleccion[0] in self._filas_tokens:
             self._ir_a(self._filas_tokens[seleccion[0]])
-
-    def _simbolo_elegido(self, _evento=None):
-        seleccion = self.tabla_simbolos.selection()
-        if seleccion and seleccion[0] in self._filas_simbolos:
-            self._ir_a(self._filas_simbolos[seleccion[0]])
 
     # ==================================================================
     # AST

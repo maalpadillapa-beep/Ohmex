@@ -3,6 +3,7 @@ import re
 
 from ohmex.tokens import Token
 from ohmex.identificadores import reconocer_identificador
+from ohmex.reservadas import sugerir_reservada
 from ohmex.simbolos import reconocer_simbolo
 from ohmex.literales import reconocer_literal
 from ohmex.cadenas import reconocer_cadena
@@ -15,6 +16,36 @@ from ohmex.errores_numericos import reconocer_error_numerico
 PATRON_IDENTIFICADOR_INCORRECTO = re.compile(
     r"_[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]*"
 )
+
+
+# Candidatos a identificador con inicio numerico (sin decimales).
+PATRON_IDENTIFICADOR_NUMERICO = re.compile(
+    r"[0-9]+[A-Za-zÁÉÍÓÚáéíóúÑñ_][A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]*"
+)
+
+# Contextos inmediatos donde la gramatica espera un identificador.
+ANTES_DE_IDENTIFICADOR = {
+    "KW_FUENTE", "KW_RESISTENCIA", "KW_CAPACITOR", "KW_INDUCTOR",
+    "KW_RED", "KW_SUBCIRCUITO", "KW_CONECTAR", "KW_MEDIR",
+    "PUNTO", "OP_CONECTA", "OP_SERIE", "OP_PARALELO", "PAR_ABRE"
+}
+
+
+def contexto_identificador(tokens: list[Token]) -> bool:
+    if not tokens:
+        return False
+
+    if tokens[-1].tipo in ANTES_DE_IDENTIFICADOR:
+        return True
+
+    # red nombre = Factor; en una declaracion de componente, '='
+    # espera un literal y se conservan los diagnosticos numericos.
+    return (
+        len(tokens) >= 3
+        and tokens[-1].tipo == "OP_ASIGNACION"
+        and tokens[-2].tipo == "IDENTIFICADOR"
+        and tokens[-3].tipo == "KW_RED"
+    )
 
 
 def analizar(codigo: str) -> list[Token]:
@@ -124,6 +155,16 @@ def analizar(codigo: str) -> list[Token]:
         if resultado is not None:
             token, nueva_posicion = resultado
 
+            # E06/E07 son ambiguos si el lexema parece un identificador.
+            # Reclasificar solo en un contexto que espera identificador.
+            # Los literales validos y demas errores numericos no cambian.
+            if (
+                token.valor[0] in ("E06", "E07")
+                and PATRON_IDENTIFICADOR_NUMERICO.fullmatch(token.lexema)
+                and contexto_identificador(tokens)
+            ):
+                token = crear_error("E02", token.lexema, linea, columna)
+
             tokens.append(token)
 
             columna += nueva_posicion - posicion
@@ -170,6 +211,18 @@ def analizar(codigo: str) -> list[Token]:
 
         if resultado is not None:
             token, nueva_posicion = resultado
+
+            # E14: aplicar similitud solo al inicio del programa o sentencia.
+            # Los nombres, terminales y factores conservan su tipo original.
+            if token.tipo == "IDENTIFICADOR" and (
+                not tokens or tokens[-1].tipo in (
+                    "LLAVE_ABRE", "PUNTO_COMA", "LLAVE_CIERRA"
+                )
+            ):
+                sugerencia = sugerir_reservada(token.lexema)
+                if sugerencia is not None:
+                    token = crear_error("E14", token.lexema, linea, columna,
+                                        sugerencia=sugerencia)
 
             tokens.append(token)
 

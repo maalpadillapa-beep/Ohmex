@@ -6,13 +6,13 @@ Ohmex es un lenguaje de dominio específico (DSL) para describir circuitos elect
 
 ## Alcance y funcionalidades
 
-- Análisis léxico: nueve palabras reservadas, identificadores, cadenas, literales numéricos con unidades, operadores y delimitadores; comentarios de línea y de bloque; ubicación de tokens y errores E01–E13.
+- Análisis léxico: nueve palabras reservadas, identificadores, cadenas, literales numéricos con unidades, operadores y delimitadores; comentarios de línea y de bloque; ubicación de tokens y errores E01–E14.
 - Análisis sintáctico descendente recursivo basado en una gramática LL(1): declaraciones, redes, conexiones, mediciones y subcircuitos anidados; errores ES01–ES18.
 - Recuperación mediante modo pánico y reporte conjunto de errores léxicos y sintácticos. Las zonas dañadas pueden quedar sin analizar; no se garantiza detectar todos los errores de una misma sentencia.
 - Construcción del AST con precedencia de `||` sobre `+`, asociatividad por la izquierda y agrupación mediante paréntesis.
 - Interfaz gráfica con editor, tablas, diagnósticos y explorador del AST. Exportación a JSON y Graphviz DOT.
 
-El proyecto no realiza análisis semántico, comprobación de referencias, cálculos eléctricos, simulación ni generación de código. La tabla de símbolos de la interfaz es una tabla léxica preliminar.
+El proyecto no realiza análisis semántico, comprobación de referencias, cálculos eléctricos, simulación ni generación de código. La vista Tabla de símbolos de la interfaz muestra la lista de tokens válidos del análisis léxico, sin información semántica.
 
 ## Requisitos
 
@@ -59,7 +59,7 @@ Es el diseño principal del proyecto; las nuevas funciones de la interfaz deben 
 - Editor con números de línea, coloreado de sintaxis y errores marcados en el código y en el margen.
 - Errores diferenciados por fase en todos los paneles: léxicos con ● en rojo, sintácticos con ▲ en azul. Cuando falta un `;` o un `)`, el Flujo muestra una ficha «falta ;» en el lugar donde debe insertarse.
 - Panel de Problemas con filtros por fase y detalle del error seleccionado: token encontrado, tokens esperados y sugerencia.
-- Inspector con el recorrido de fases Léxico → Sintáctico → AST, un resumen y las vistas Flujo, Tokens, Símbolos, AST (con exportación a JSON y DOT) y Catálogo de errores.
+- Inspector con el recorrido de fases Léxico → Sintáctico → AST, un resumen y las vistas Flujo, Tabla de símbolos, AST (con exportación a JSON y DOT) y Catálogo de errores.
 
 Debe ejecutarse con `-m` desde la raíz del repositorio; `python ohmex/interfaz_nueva.py` falla porque no encuentra el paquete `ohmex`.
 
@@ -69,7 +69,7 @@ Debe ejecutarse con `-m` desde la raíz del repositorio; `python ohmex/interfaz_
 python -m ohmex.interfaz
 ```
 
-Es la primera interfaz; se conserva porque las pruebas `test_interfaz.py` y `test_interfaz_ast.py` la utilizan, y porque Ohmex Estudio reutiliza sus sugerencias y la función `reunir_diagnosticos`. Permite crear, abrir y guardar archivos `.ohmex`, editar código con numeración de líneas y ejecutar el análisis con F5. Las pestañas Tokens, Símbolos, Errores, Catálogo y AST muestran los resultados. Se puede navegar al código mediante doble clic sobre un error o un nodo del árbol. La tabla de errores distingue diagnósticos léxicos y sintácticos; para ES09 y ES16 muestra la posición de inserción del delimitador faltante, cuando corresponde.
+Es la primera interfaz; se conserva porque las pruebas `test_interfaz.py` y `test_interfaz_ast.py` la utilizan, y porque Ohmex Estudio reutiliza sus sugerencias y la función `reunir_diagnosticos`. Permite crear, abrir y guardar archivos `.ohmex`, editar código con numeración de líneas y ejecutar el análisis con F5. Las pestañas Tabla de símbolos, Errores, Catálogo y AST muestran los resultados. Se puede navegar al código mediante doble clic sobre un error o un nodo del árbol. La tabla de errores distingue diagnósticos léxicos y sintácticos; para ES09 y ES16 muestra la posición de inserción del delimitador faltante, cuando corresponde.
 
 El AST se muestra únicamente si no hay errores. Se puede expandir, contraer y exportar. Al editar el código se invalidan los resultados anteriores.
 
@@ -163,8 +163,9 @@ El analizador contempla 13 códigos:
 | E11 | Operador de conexión incompleto |
 | E12 | Delimitador no definido |
 | E13 | Separador decimal incorrecto |
+| E14 | Palabra reservada mal escrita |
 
-Los errores se registran mediante el token especial `ERROR_LEXICO`.
+Los errores se registran mediante el token especial `ERROR_LEXICO`. E14 compara identificadores parecidos a las palabras reservadas al inicio del programa o de una instrucción y sugiere una corrección. En esas posiciones se conserva también ES01 o ES05, respectivamente. Los identificadores en sus posiciones válidas no se reclasifican por semejanza.
 
 La recuperación permite continuar el análisis cuando es posible. En comentarios de bloque sin cerrar, el contenido restante se considera parte del comentario hasta EOF.
 

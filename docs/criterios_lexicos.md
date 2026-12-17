@@ -152,3 +152,19 @@ a las reglas establecidas en la propuesta original.
 
 La clasificación y la recuperación deberán seguir
 evaluándose con nuevos casos de prueba.
+
+## Palabras reservadas mal escritas (E14)
+
+Si un identificador aparece al inicio del texto o después de `{`, `;` o `}`
+y se parece a una palabra reservada, se compara con las nueve palabras
+del lenguaje. Se admiten errores de una o dos letras (según la longitud),
+intercambios de letras contiguas y abreviaturas claras como `fue` y `resiste`.
+Se emite un token `ERROR_LEXICO` con el código E14 y la sugerencia de escritura.
+Si hay empate entre candidatos, no se emite E14.
+
+Ejemplo: `resiste R1 = 100ohm;` dentro de un circuito genera E14 y ES05.
+El mismo texto `resiste` como nombre de componente o terminal es válido.
+El parser conserva ES01 en la cabecera y ES05 al inicio de una instrucción
+con E14, y recupera el análisis mediante modo pánico.
+La regla es contextual y aproximada; no pretende detectar todas las erratas
+ni cambia las expresiones regulares de identificadores.

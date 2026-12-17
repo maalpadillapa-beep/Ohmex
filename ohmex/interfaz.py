@@ -55,6 +55,7 @@ SUGERENCIAS = {
     "E11": "El operador de conexión se escribe como ->.",
     "E12": "Revisa los delimitadores permitidos: { } ( ) y ;.",
     "E13": "En Ohmex los decimales utilizan punto, por ejemplo 3.5V.",
+    "E14": "Revisa la escritura de la palabra reservada sugerida.",
 }
 
 
@@ -424,8 +425,9 @@ class InterfazOhmex:
         self.tab_simbolos = ttk.Frame(self.pestanas, style="Panel.TFrame")
         self.tab_errores = ttk.Frame(self.pestanas, style="Panel.TFrame")
         self.tab_catalogo = ttk.Frame(self.pestanas, style="Panel.TFrame")
-        self.pestanas.add(self.tab_tokens, text="Tokens")
+        self.pestanas.add(self.tab_tokens, text="Tabla de símbolos")
         self.pestanas.add(self.tab_simbolos, text="Símbolos")
+        self.pestanas.hide(self.tab_simbolos)
         self.pestanas.add(self.tab_errores, text="Errores")
         self.pestanas.add(self.tab_catalogo, text="Catálogo")
         self.tab_ast = ttk.Frame(self.pestanas, style="Panel.TFrame")

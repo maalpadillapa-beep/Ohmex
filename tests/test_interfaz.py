@@ -136,7 +136,8 @@ class TestInterfazOhmex(unittest.TestCase):
         codigos = {self.app.tabla_catalogo.item(fila, "values")[0]
                    for fila in self.app.tabla_catalogo.get_children()}
         self.assertEqual(codigos, set(ERRORES_LEXICOS) | set(ERRORES_SINTACTICOS))
-        self.assertEqual(len(codigos), 31)
+        self.assertEqual(len(codigos), 32)
+        self.assertIn("E14", codigos)
 
     def test_fallo_parser_no_muestra_cero(self):
         with patch("ohmex.interfaz.analizar_con_ast", side_effect=RuntimeError("prueba")), \
